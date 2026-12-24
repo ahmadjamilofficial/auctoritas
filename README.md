@@ -89,8 +89,8 @@ Custom model IDs can be entered for any provider directly in the **Models** draw
 ### 1. Clone and install dependencies
 
 ```bash
-git clone <YOUR_REPO_URL>
-cd <YOUR_REPO_FOLDER>
+git clone https://github.com/Ahmadjamilofficial/auctoritas.git
+cd auctoritas
 npm install
 ```
 
