@@ -16,12 +16,21 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { JigglyOrb } from './components/JigglyOrb';
+import { ModelsDrawer } from './components/ModelsDrawer';
+import {
+  PROVIDERS,
+  SYSTEM_INSTRUCTION,
+  extractTags,
+  isLoopbackHttpUrl,
+} from './data/models';
 import type {
   ActionPlan,
   AssistantState,
   ChatTurn,
   GroundedSource,
   HealthStatus,
+  ModelConfig,
+  ProviderStatus,
   StepExecutionResult,
 } from './types';
 
@@ -51,6 +60,7 @@ interface SpeechRecognitionLike {
 
 const STORAGE_KEY_MEMORY = 'auctoritas_memories_v1';
 const STORAGE_KEY_CLAP = 'auctoritas_clap_pref_v1';
+const STORAGE_KEY_MODEL = 'auctoritas_model_config_v1';
 const WAKE_PHRASE = "Yeah—I'm here!";
 
 function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
@@ -73,6 +83,95 @@ function isSleepPhrase(text: string): boolean {
   );
 }
 
+async function callLocalModel(opts: {
+  config: ModelConfig;
+  message: string;
+  history: ChatTurn[];
+  memories: string[];
+  imageDataUrl?: string;
+  signal: AbortSignal;
+}): Promise<string> {
+  const def = PROVIDERS.find((p) => p.id === opts.config.provider);
+  const baseUrl = (opts.config.localBaseUrl || def?.defaultBaseUrl || '')
+    .trim()
+    .replace(/\/+$/, '');
+
+  if (!isLoopbackHttpUrl(baseUrl)) {
+    throw new Error('Local server URL must use http://127.0.0.1 or http://localhost.');
+  }
+
+  const memorySection =
+    opts.memories.length > 0
+      ? `\n\nSaved user memory:\n${opts.memories.map((m) => `- ${m}`).join('\n')}`
+      : '';
+  const systemText = `${SYSTEM_INSTRUCTION}${memorySection}`;
+
+  if (opts.config.provider === 'ollama') {
+    const messages: Array<Record<string, unknown>> = [
+      { role: 'system', content: systemText },
+      ...opts.history.map((t) => ({ role: t.role, content: t.text })),
+    ];
+
+    if (opts.imageDataUrl) {
+      const base64Only = opts.imageDataUrl.replace(/^data:image\/[^;]+;base64,/, '');
+      messages.push({
+        role: 'user',
+        content: opts.message,
+        images: [base64Only],
+      });
+    } else {
+      messages.push({ role: 'user', content: opts.message });
+    }
+
+    const res = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: opts.signal,
+      body: JSON.stringify({
+        model: opts.config.model || 'llama3.2',
+        messages,
+        stream: false,
+      }),
+    });
+    if (!res.ok) throw new Error('Ollama request failed.');
+    const data = (await res.json()) as { message?: { content?: string } };
+    return String(data.message?.content || '');
+  }
+
+  // LM Studio (OpenAI-compatible loopback API)
+  const messages: Array<Record<string, unknown>> = [
+    { role: 'system', content: systemText },
+    ...opts.history.map((t) => ({ role: t.role, content: t.text })),
+  ];
+  if (opts.imageDataUrl) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: opts.message },
+        { type: 'image_url', image_url: { url: opts.imageDataUrl } },
+      ],
+    });
+  } else {
+    messages.push({ role: 'user', content: opts.message });
+  }
+
+  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: opts.signal,
+    body: JSON.stringify({
+      model: opts.config.model || 'local-model',
+      messages,
+      max_tokens: 450,
+    }),
+  });
+  if (!res.ok) throw new Error('LM Studio request failed.');
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return String(data.choices?.[0]?.message?.content || '');
+}
+
 export default function App() {
   const [state, setState] = useState<AssistantState>('idle');
   const [subtitle, setSubtitle] = useState<string>(
@@ -92,6 +191,26 @@ export default function App() {
       return [];
     }
   });
+  const [modelConfig, setModelConfig] = useState<ModelConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY_MODEL);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<ModelConfig>;
+        if (parsed && typeof parsed.provider === 'string' && typeof parsed.model === 'string') {
+          return {
+            provider: parsed.provider as ModelConfig['provider'],
+            model: parsed.model,
+            localBaseUrl: parsed.localBaseUrl,
+          };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return { provider: 'gemini', model: 'gemini-3.5-flash-lite' };
+  });
+  const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
+
   const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);
   const [sources, setSources] = useState<GroundedSource[]>([]);
   const [stepResults, setStepResults] = useState<Record<number, StepExecutionResult>>({});
@@ -101,7 +220,9 @@ export default function App() {
   const [conversationMode, setConversationMode] = useState<boolean>(false);
   const [clapEnabled, setClapEnabled] = useState<boolean>(false);
   const [cameraEnabled, setCameraEnabled] = useState<boolean>(false);
-  const [activeDrawer, setActiveDrawer] = useState<'none' | 'actions' | 'desktop'>('none');
+  const [activeDrawer, setActiveDrawer] = useState<
+    'none' | 'actions' | 'models' | 'desktop'
+  >('none');
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [bridgeUrl, setBridgeUrl] = useState<string>('http://127.0.0.1:8765');
@@ -135,6 +256,7 @@ export default function App() {
   const conversationModeRef = useRef<boolean>(conversationMode);
   const historyRef = useRef<ChatTurn[]>(history);
   const memoriesRef = useRef<string[]>(memories);
+  const modelConfigRef = useRef<ModelConfig>(modelConfig);
   const startVoiceListenRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
@@ -162,15 +284,31 @@ export default function App() {
     try {
       window.localStorage.setItem(STORAGE_KEY_MEMORY, JSON.stringify(memories));
     } catch {
-      // Ignore storage errors
+      // Ignore
     }
   }, [memories]);
+
+  useEffect(() => {
+    modelConfigRef.current = modelConfig;
+    try {
+      window.localStorage.setItem(STORAGE_KEY_MODEL, JSON.stringify(modelConfig));
+    } catch {
+      // Ignore
+    }
+  }, [modelConfig]);
 
   useEffect(() => {
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: HealthStatus | null) => {
         if (data) setHealth(data);
+      })
+      .catch(() => undefined);
+
+    fetch('/api/providers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { providers?: ProviderStatus[] } | null) => {
+        if (data?.providers) setProviderStatuses(data.providers);
       })
       .catch(() => undefined);
   }, []);
@@ -230,7 +368,6 @@ export default function App() {
     [ensureAudioContext]
   );
 
-  // Pre-warm the clap wake phrase so clapping responds in <20ms
   const warmWakeClip = useCallback(async () => {
     if (wakeAudioBufferRef.current) return;
     try {
@@ -264,7 +401,7 @@ export default function App() {
       osc.start();
       osc.stop(ctx.currentTime + 0.17);
     } catch {
-      // Ignore audio cue errors
+      // Ignore
     }
   }, [ensureAudioContext]);
 
@@ -402,67 +539,101 @@ export default function App() {
       requestAbortRef.current?.abort();
       const controller = new AbortController();
       requestAbortRef.current = controller;
-      const timeoutId = window.setTimeout(() => controller.abort(), 16000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 22000);
 
       stopSpeaking();
       setInputText('');
       setState('thinking');
       setSubtitle('...');
 
-      const imageDataUrl = captureWebcamFrame();
+      const imageDataUrl = captureWebcamFrame() ?? undefined;
+      const activeConfig = modelConfigRef.current;
 
       try {
-        const res = await fetch('/api/assistant', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
+        let replyText = '';
+        let nextPlan: ActionPlan | null = null;
+        let nextMemory: string | null = null;
+        let nextSources: GroundedSource[] = [];
+
+        if (activeConfig.provider === 'ollama' || activeConfig.provider === 'lmstudio') {
+          const rawLocal = await callLocalModel({
+            config: activeConfig,
             message: prompt,
-            imageDataUrl: imageDataUrl ?? undefined,
             history: historyRef.current.slice(-6),
             memories: memoriesRef.current.slice(-16),
-          }),
-        });
+            imageDataUrl,
+            signal: controller.signal,
+          });
+          const parsed = extractTags(rawLocal);
+          replyText = parsed.reply;
+          nextPlan = parsed.actionPlan;
+          nextMemory = parsed.memoryToSave;
+        } else {
+          const res = await fetch('/api/assistant', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              message: prompt,
+              imageDataUrl,
+              history: historyRef.current.slice(-6),
+              memories: memoriesRef.current.slice(-16),
+              provider: activeConfig.provider,
+              model: activeConfig.model,
+            }),
+          });
 
-        const data = (await res.json()) as {
-          reply?: string;
-          actionPlan?: ActionPlan | null;
-          memoryToSave?: string | null;
-          sources?: GroundedSource[];
-        };
+          const data = (await res.json()) as {
+            reply?: string;
+            actionPlan?: ActionPlan | null;
+            memoryToSave?: string | null;
+            sources?: GroundedSource[];
+          };
 
-        if (!res.ok || !data.reply) {
-          setSubtitle('Say that one more time?');
-          setState(clapEnabledRef.current ? 'armed' : 'idle');
-          return;
+          if (!res.ok || !data.reply) {
+            setSubtitle('Say that one more time?');
+            setState(clapEnabledRef.current ? 'armed' : 'idle');
+            return;
+          }
+
+          replyText = data.reply;
+          nextPlan = data.actionPlan ?? null;
+          nextMemory = data.memoryToSave ?? null;
+          nextSources = Array.isArray(data.sources) ? data.sources : [];
+        }
+
+        if (!replyText) {
+          replyText = 'Right here—say that again?';
         }
 
         setHistory((prev) => [
           ...prev.slice(-8),
           { role: 'user', text: prompt },
-          { role: 'assistant', text: data.reply! },
+          { role: 'assistant', text: replyText },
         ]);
-        setSubtitle(data.reply);
+        setSubtitle(replyText);
 
-        if (data.memoryToSave) {
+        if (nextMemory) {
           setMemories((prev) =>
-            prev.includes(data.memoryToSave!)
-              ? prev
-              : [...prev.slice(-29), data.memoryToSave!]
+            prev.includes(nextMemory!) ? prev : [...prev.slice(-29), nextMemory!]
           );
         }
 
-        if (data.actionPlan) {
-          setActionPlan(data.actionPlan);
+        if (nextPlan) {
+          setActionPlan(nextPlan);
           setStepResults({});
         }
-        if (Array.isArray(data.sources) && data.sources.length > 0) {
-          setSources(data.sources);
+        if (nextSources.length > 0) {
+          setSources(nextSources);
         }
 
-        await speakText(data.reply, fromVoice && conversationModeRef.current);
+        await speakText(replyText, fromVoice && conversationModeRef.current);
       } catch {
-        setSubtitle('Say that one more time?');
+        setSubtitle(
+          activeConfig.provider === 'ollama' || activeConfig.provider === 'lmstudio'
+            ? `Could not reach ${activeConfig.provider} locally. Check Models.`
+            : 'Say that one more time?'
+        );
         setState(clapEnabledRef.current ? 'armed' : 'idle');
       } finally {
         clearTimeout(timeoutId);
@@ -653,7 +824,6 @@ export default function App() {
     }
   }, [startClapListener, stopClapListener]);
 
-  // Attempt auto-arming Clap wake on load if previously enabled
   useEffect(() => {
     try {
       if (window.localStorage.getItem(STORAGE_KEY_CLAP) === '1') {
@@ -851,6 +1021,9 @@ export default function App() {
     window.setTimeout(() => setCopiedKey(null), 1500);
   }
 
+  const activeProviderLabel =
+    PROVIDERS.find((p) => p.id === modelConfig.provider)?.label || 'Gemini';
+
   const stateLabel =
     state === 'armed'
       ? 'clap wake active'
@@ -862,9 +1035,7 @@ export default function App() {
           ? 'thinking'
           : state === 'speaking'
             ? 'speaking'
-            : conversationMode
-              ? 'in conversation'
-              : 'ready';
+            : `${activeProviderLabel} · ready`;
 
   return (
     <div className="relative flex min-h-screen flex-col bg-white text-neutral-900">
@@ -878,6 +1049,15 @@ export default function App() {
         </span>
 
         <div className="flex shrink-0 items-center gap-6 text-sm font-medium">
+          <button
+            type="button"
+            onClick={() => setActiveDrawer((d) => (d === 'models' ? 'none' : 'models'))}
+            className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#ff5500] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff5500]/40 rounded ${
+              activeDrawer === 'models' ? 'text-[#ff5500]' : 'text-neutral-600'
+            }`}
+          >
+            Models
+          </button>
           <button
             type="button"
             onClick={() => setActiveDrawer((d) => (d === 'actions' ? 'none' : 'actions'))}
@@ -1034,6 +1214,15 @@ export default function App() {
           </button>
         </form>
       </footer>
+
+      {activeDrawer === 'models' && (
+        <ModelsDrawer
+          config={modelConfig}
+          providerStatuses={providerStatuses}
+          onChange={setModelConfig}
+          onClose={() => setActiveDrawer('none')}
+        />
+      )}
 
       {activeDrawer === 'actions' && (
         <aside className="fixed inset-y-0 right-0 z-30 flex w-full max-w-md flex-col border-l border-neutral-200 bg-white">
@@ -1243,6 +1432,12 @@ export default function App() {
             <div className="space-y-2">
               <p className="text-xs font-medium text-neutral-400">Voice &amp; model</p>
               <div className="divide-y divide-neutral-100 text-xs">
+                <div className="flex items-center justify-between py-2">
+                  <span className="text-neutral-600">AI model</span>
+                  <span className="truncate font-mono text-neutral-900">
+                    {activeProviderLabel} / {modelConfig.model}
+                  </span>
+                </div>
                 <div className="flex items-center justify-between py-2">
                   <span className="text-neutral-600">ElevenLabs voice</span>
                   <span className="font-medium text-neutral-900">

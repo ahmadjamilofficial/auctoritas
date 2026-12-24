@@ -9,7 +9,7 @@ Runs on your PC desktop to provide:
 
 Setup:
   pip install -r requirements.txt
-  cp .env.example .env   # add ELEVENLABS_API_KEY and GEMINI_API_KEY
+  cp .env.example .env   # add ELEVENLABS_API_KEY
   python auctoritas_agent.py
 """
 
@@ -53,16 +53,6 @@ def get_elevenlabs_api_key() -> str:
 def get_elevenlabs_voice_id() -> str:
     """Return the configured ElevenLabs voice ID."""
     return os.getenv("ELEVENLABS_VOICE_ID", DEFAULT_VOICE_ID).strip() or DEFAULT_VOICE_ID
-
-
-def get_gemini_api_key() -> str:
-    """Import the Gemini API key strictly from environment variables."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key or api_key == "MY_GEMINI_API_KEY":
-        raise RuntimeError(
-            "GEMINI_API_KEY is not set. Add it to your .env file or shell environment."
-        )
-    return api_key
 
 
 def speak_with_elevenlabs(text: str, output_path: Optional[str] = None) -> bytes:

@@ -1,220 +1,312 @@
 # auctoritas
 
-A minimal, pure white-and-orange desktop AI assistant combining a **React + Vite + Express** voice interface with a **Python** local desktop companion.
+A minimal, voice-first desktop AI assistant combining a **React + Vite + Express** interface with a **Python** local companion for hands-free clap activation, real-time speech synthesis, webcam vision, multi-provider model routing, and authenticated PC task execution.
 
-- **Dynamic speaking orb** — physics-driven organic orange orb synced live to audio frequencies and clap transients
-- **Clap-to-wake** — detects sharp claps via microphone with a pre-warmed ElevenLabs wake clip for instant response
-- **Fast natural voice** — powered by **ElevenLabs** (`eleven_flash_v2_5`, energetic premade voice **Liam** `TX3LPaxmHKxFdv7VOQHJ` at `1.16x` speed)
-- **Continuous conversation** — OpenUltron-style hands-free dialogue loop, Spacebar/click barge-in interruption, and persistent browser memory (`"Remember that..."`)
-- **Webcam vision** — toggle the camera and ask what is placed in front of it
-- **Pilot Mode** — structured step plans (open docs/tabs, install libraries in PowerShell/bash, validate installs) with spoken commentary executed safely through the local Python bridge
+[Quickstart](#quickstart) · [Architecture](#architecture) · [Model Providers](#model-providers) · [Desktop Companion](#desktop-companion) · [API Reference](#api-reference) · [Security](#security)
 
 ---
 
-## Prerequisites
+## Overview
+
+`auctoritas` is built around a quiet, pure white-and-orange interface anchored by a physics-driven speaking orb. It listens for sharp claps or voice triggers, holds continuous back-and-forth conversations with persistent browser memory, inspects webcam frames on demand, and plans structured desktop tasks (**Pilot Mode**) that execute locally through an authenticated Python bridge.
+
+The assistant is **provider-agnostic**: run it with cloud models (Gemini, OpenRouter, OpenAI, Groq, Claude) or 100% locally with **Ollama** or **LM Studio** — no single AI vendor is required.
+
+### Key Capabilities
+
+| Capability | Description |
+| :--- | :--- |
+| **Dynamic speaking orb** | High-DPI Canvas 2D spring-mass ring driven by live Web Audio FFT bins and clap impulse waves |
+| **Clap-to-wake & continuous dialogue** | Microphone transient detector with a pre-warmed wake clip, automatic re-listening, and Spacebar/tap interruption |
+| **Fast natural voice** | Server-side ElevenLabs proxy (`eleven_flash_v2_5`, `mp3_22050_32`, `1.16x` pacing) defaulting to premade voice **Liam** (`TX3LPaxmHKxFdv7VOQHJ`) |
+| **Multi-provider model engine** | Switch seamlessly across cloud APIs and local loopback servers with custom model IDs and live local model detection |
+| **Webcam vision** | Captures on-demand snapshots when the camera is toggled on and routes them to vision-capable models |
+| **Pilot Mode & memory** | Generates step-by-step PowerShell/bash/browser plans with spoken commentary and retains `"Remember that..."` facts in `localStorage` |
+| **Local desktop bridge** | Standalone Python agent (`127.0.0.1:8765`) for opening URLs, executing user-confirmed commands, and running on Windows startup |
+
+---
+
+## Architecture
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│  Browser UI  (React 19 · Vite · Tailwind CSS v4)                     │
+│  ├── JigglyOrb (Web Audio AnalyserNode -> coupled radial springs)    │
+│  ├── Clap detector & Web Speech API continuous conversation loop     │
+│  ├── Webcam capture & localStorage memory / model preferences        │
+│  └── Drawers: Models · Pilot & Memory · Desktop                      │
+└───────────┬──────────────────────────┬───────────────────┬───────────┘
+            │                          │                   │
+            │ HTTP (/api/*)            │ Loopback only     │ Bearer token
+            ▼                          ▼                   ▼
+┌───────────────────────────┐  ┌────────────────┐  ┌───────────────────┐
+│  Express Server (port 3000)  │ Local Models   │  │ Python Companion  │
+│  ├── POST /api/assistant  │  │ (Ollama /      │  │ (127.0.0.1:8765)  │
+│  ├── POST /api/tts        │  │  LM Studio)    │  │ ├── /health       │
+│  ├── GET  /api/providers  │  │ No API key     │  │ ├── /open-url     │
+│  ├── GET  /api/health     │  └────────────────┘  │ ├── /execute      │
+│  └── GET  /api/desktop-   │                      │ └── /speak        │
+│           files/:name     │                      └───────────────────┘
+└─────┬─────────────────┬───┘
+      │                 │
+      ▼                 ▼
+Cloud LLM APIs     ElevenLabs TTS API
+(Gemini, OpenAI,   (xi-api-key header,
+ OpenRouter, Groq,  mp3_22050_32 stream)
+ Anthropic)
+```
+
+---
+
+## Model Providers
+
+Select any provider inside the **Models** drawer. Selection persists across reloads in `localStorage`.
+
+| Provider | Mode | Environment Variable | Preset Models | Vision |
+| :--- | :--- | :--- | :--- | :--- |
+| **Gemini** | Cloud | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` (default), `gemini-helium`, `gemini-4-hydrogen` | Yes |
+| **Ollama** | Local | None (`http://127.0.0.1:11434`) | `llama3.2`, `qwen2.5:7b`, `gemma3:4b`, `deepseek-r1:8b`, `llava` + auto-detect | Model-dependent |
+| **LM Studio** | Local | None (`http://127.0.0.1:1234`) | Loaded local model + auto-detect | Model-dependent |
+| **OpenRouter** | Cloud | `OPENROUTER_API_KEY` | `meta-llama/llama-3.3-70b-instruct:free`, `google/gemma-3-27b-it:free`, `openai/gpt-4o-mini`, `anthropic/claude-3.5-sonnet` | Model-dependent |
+| **OpenAI** | Cloud | `OPENAI_API_KEY` | `gpt-4o-mini`, `gpt-4o` | Yes |
+| **Groq** | Cloud | `GROQ_API_KEY` | `llama-3.3-70b-versatile`, `llama-3.1-8b-instant` | No |
+| **Claude** | Cloud | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514`, `claude-3-5-haiku-20241022` | Yes |
+
+Custom model IDs can be entered for any provider directly in the **Models** drawer.
+
+---
+
+## Quickstart
+
+### Prerequisites
 
 - **Node.js** 18+ and **npm**
-- **Python** 3.10+ (for the local desktop companion, clap listener, and PC task execution)
-- A **Gemini API key** (`GEMINI_API_KEY`)
-- An **ElevenLabs API key** (`ELEVENLABS_API_KEY`) with the **`text_to_speech`** permission enabled
-- A Chromium-based browser (Chrome / Edge) recommended for `SpeechRecognition` voice input
+- **Python** 3.10+ *(optional — required only for the desktop companion and PC task execution)*
+- **Chromium browser** (Chrome or Edge) recommended for Web Speech API voice recognition
+- An **ElevenLabs API key** with the **`text_to_speech`** permission enabled *(optional — browser speech synthesis is used if omitted)*
+- Either a cloud LLM key **or** a local **Ollama** / **LM Studio** server
 
----
-
-## 1. Clone the repository
+### 1. Clone and install dependencies
 
 ```bash
-git clone https://github.com/Ahmadjamilofficial/auctoritas.git
-cd auctoritas
+git clone <YOUR_REPO_URL>
+cd <YOUR_REPO_FOLDER>
+npm install
 ```
 
----
+### 2. Configure environment variables
 
-## 2. Configure environment variables
-
-Copy `.env.example` to `.env` in the project root:
-
-**macOS / Linux:**
 ```bash
+# macOS / Linux
 cp .env.example .env
-```
 
-**Windows (PowerShell):**
-```powershell
+# Windows (PowerShell)
 Copy-Item .env.example .env
 ```
 
-Edit `.env` and fill in your real keys (never commit `.env`):
+Set only the variables for the services you use:
 
 ```env
-GEMINI_API_KEY="your_gemini_api_key"
 ELEVENLABS_API_KEY="your_elevenlabs_api_key"
 ELEVENLABS_VOICE_ID="TX3LPaxmHKxFdv7VOQHJ"
 APP_URL="http://localhost:3000"
+
+# Configure one or more cloud providers (not required for Ollama / LM Studio):
+GEMINI_API_KEY="your_gemini_api_key"
+OPENAI_API_KEY="your_openai_api_key"
+OPENROUTER_API_KEY="your_openrouter_api_key"
+GROQ_API_KEY="your_groq_api_key"
+ANTHROPIC_API_KEY="your_anthropic_api_key"
 ```
 
-> **ElevenLabs note:** Make sure your API key has the **`text_to_speech`** permission enabled in the ElevenLabs dashboard. The default voice is **Liam** (`TX3LPaxmHKxFdv7VOQHJ`), which works on both free and paid plans. If you upgrade to a paid plan and want a community/library voice, set `ELEVENLABS_VOICE_ID` to that voice ID.
-
----
-
-## 3. Install & start the web app (`Node.js` + `Express` + `Vite`)
+### 3. Start the development server
 
 ```bash
-npm install
 npm run dev
 ```
 
-Open **http://localhost:3000** in your browser.
+Open **`http://localhost:3000`**.
 
-To run a production build instead:
-
-```bash
-npm run build
-NODE_ENV=production npm start
-```
-
-Type-check at any time:
+### Using local models (zero AI API keys)
 
 ```bash
-npm run lint
+# Example with Ollama
+ollama pull llama3.2
+ollama serve
 ```
+
+Then open **Models** in the UI, select **Ollama** (or **LM Studio**), and click **Detect models**.
 
 ---
 
-## 4. Activate the Python desktop companion (PC control, tabs & clap wake on boot)
+## Desktop Companion
 
-Open a **second terminal** in the `desktop/` folder:
+The Python companion (`desktop/auctoritas_agent.py`) runs on your PC to enable authenticated URL opening, PowerShell/bash command execution from **Pilot Mode**, standalone microphone clap detection, and optional auto-start on Windows sign-in.
+
+### Setup and run
 
 ```bash
 cd desktop
 python -m venv .venv
-```
 
-Activate the virtual environment:
+# Windows (PowerShell)
+.\.venv\Scripts\Activate.ps1
 
-- **Windows (PowerShell):** `.\.venv\Scripts\Activate.ps1`
-- **macOS / Linux:** `source .venv/bin/activate`
+# macOS / Linux
+source .venv/bin/activate
 
-Install dependencies:
-
-```bash
 pip install -r requirements.txt
 ```
 
-Create `desktop/.env` (or reuse your root `.env` values):
+Create `desktop/.env` (only ElevenLabs credentials are used by the Python companion):
 
 ```env
 ELEVENLABS_API_KEY="your_elevenlabs_api_key"
 ELEVENLABS_VOICE_ID="TX3LPaxmHKxFdv7VOQHJ"
-GEMINI_API_KEY="your_gemini_api_key"
 ```
 
-Start the desktop bridge (with standalone microphone clap wake enabled):
+Launch the bridge with clap-to-wake enabled:
 
 ```bash
 python auctoritas_agent.py --listen
 ```
 
-You will see output similar to:
+The terminal outputs a fresh session pairing token:
 
 ```text
 auctoritas desktop companion is ready.
 Bridge URL   : http://127.0.0.1:8765
 Voice ID     : TX3LPaxmHKxFdv7VOQHJ
-Pairing Token: <random-session-token>
+Pairing Token: <session-token>
 ```
 
-Test ElevenLabs voice playback directly from Python:
+Open the **Desktop** drawer in the web UI, confirm `http://127.0.0.1:8765`, paste the **Pairing Token**, and click **Connect bridge**.
+
+### Test standalone voice playback
 
 ```bash
-python auctoritas_agent.py --say "Yo, auctoritas is online and ready!"
+python auctoritas_agent.py --say "auctoritas is online and ready."
 ```
 
----
+### Auto-start on Windows boot
 
-## 5. Connect the UI to your desktop bridge
-
-1. Open **http://localhost:3000**.
-2. Click **Desktop** in the top-right corner.
-3. Confirm the bridge URL is `http://127.0.0.1:8765`.
-4. Paste the **Pairing Token** printed by `auctoritas_agent.py` into the token field.
-5. Click **Connect bridge**.
-
-The pairing token is held only in memory for your open tab, and every desktop command still waits for your explicit **Run** / **Open** click inside the **Pilot** drawer.
-
----
-
-## 6. Auto-start on Windows boot (open PC → clap → talk)
-
-From PowerShell inside the `desktop/` folder:
+From PowerShell inside `desktop/`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_autostart.ps1
 ```
 
-This adds a shortcut (`auctoritas.lnk`) to your Windows Startup folder that runs `auctoritas_agent.py --listen` automatically when you sign in.
-
-To remove auto-start later, delete `auctoritas.lnk` from `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`.
+This creates `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\auctoritas.lnk` launching `auctoritas_agent.py --listen` at sign-in. Delete that shortcut to disable auto-start.
 
 ---
 
-## Quick usage guide
+## Usage
 
-| Action | How to trigger |
-| --- | --- |
-| Start / interrupt voice | Click the orange orb or press **Space** |
-| Hands-free clap wake | Click **Clap wake** (remembered across reloads) |
-| Exit voice loop | Say *"stop"*, *"sleep"*, or *"stand down"* |
-| Inspect an object | Toggle **Camera**, hold it up, and ask *"what is placed here?"* |
-| Save memory | Say *"Remember that..."* (view/delete inside **Pilot**) |
-| Run a PC task | Say *"Pilot mode: search and install PyTorch"*, then open **Pilot** |
+| Interaction | Trigger |
+| :--- | :--- |
+| Talk or interrupt speech | Click the orb or press **Space** |
+| Hands-free clap activation | Enable **Clap wake** (persisted across reloads) |
+| Pause continuous conversation | Say *"stop"*, *"sleep"*, *"stand down"*, or *"quiet"* |
+| Visual inspection | Enable **Camera**, show an object, and ask what is placed there |
+| Persistent memory | Say *"Remember that..."* (manage entries in **Pilot**) |
+| Autonomous task plan | Say *"Pilot mode: search and install PyTorch"*, then review and run steps in **Pilot** |
+| Switch AI model | Open **Models**, select a cloud or local provider, and pick or enter a model ID |
 
 ---
 
-## Project structure
+## Configuration Reference
 
-```text
-.
-├── .env.example                 # Environment variable placeholders
-├── server.ts                    # Express + Vite server (/api/assistant, /api/tts, /api/health, /api/desktop-files)
-├── src/
-│   ├── App.tsx                  # Minimal UI, clap detector, voice loop, Pilot & Desktop drawers
-│   ├── components/JigglyOrb.tsx # Physics-driven Canvas 2D spring-mass orb synced to live audio
-│   ├── types.ts                 # Shared TypeScript interfaces
-│   └── index.css                # Pure white & orange Tailwind v4 theme
-└── desktop/
-    ├── auctoritas_agent.py      # Python companion & authenticated localhost PC bridge
-    ├── install_autostart.ps1    # Windows Startup shortcut installer
-    ├── requirements.txt         # Python dependencies
-    └── README.md                # Standalone desktop setup notes
+| Variable | Scope | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `ELEVENLABS_API_KEY` | Server & `desktop/` | — | ElevenLabs API key (requires `text_to_speech` permission) |
+| `ELEVENLABS_VOICE_ID` | Server & `desktop/` | `TX3LPaxmHKxFdv7VOQHJ` | Voice ID used for synthesis (defaults to premade **Liam**) |
+| `GEMINI_API_KEY` | Server | — | Gemini API key for `@google/genai` Interactions API |
+| `OPENAI_API_KEY` | Server | — | Optional OpenAI API key |
+| `OPENROUTER_API_KEY` | Server | — | Optional OpenRouter API key |
+| `GROQ_API_KEY` | Server | — | Optional Groq API key |
+| `ANTHROPIC_API_KEY` | Server | — | Optional Anthropic API key |
+| `OLLAMA_BASE_URL` | Server (optional) | `http://127.0.0.1:11434` | Reference Ollama endpoint for local development |
+| `PORT` | Server | `3000` | HTTP server listening port |
+| `APP_URL` | Server | `http://localhost:3000` | Public or local application URL |
+
+---
+
+## API Reference
+
+| Endpoint | Method | Description |
+| :--- | :--- | :--- |
+| `/api/health` | `GET` | Returns server status, active voice metadata, and boolean configuration flags |
+| `/api/providers` | `GET` | Lists supported cloud and local providers with configuration status (no key values) |
+| `/api/assistant` | `POST` | Dispatches `{ message, imageDataUrl?, history?, memories?, provider?, model? }` to the selected cloud provider and returns `{ reply, actionPlan, memoryToSave, sources, provider }` |
+| `/api/tts` | `POST` | Proxies `{ text }` to ElevenLabs streaming TTS (`output_format=mp3_22050_32`) and returns `audio/mpeg` |
+| `/api/desktop-files` | `GET` | Lists downloadable files inside `desktop/` |
+| `/api/desktop-files/:filename` | `GET` | Serves an allowlisted file from `desktop/` as an attachment |
+
+---
+
+## Scripts
+
+```bash
+npm run dev      # Start Express + Vite dev server on http://localhost:3000
+npm run build    # Build production client bundle into dist/
+npm start        # Run server.ts (set NODE_ENV=production to serve dist/)
+npm run lint     # Type-check with tsc --noEmit
+npm run clean    # Remove dist/ and compiled server artifacts
 ```
 
 ---
 
-## API endpoints
+## Project Structure
 
-| Method & Path | Purpose |
-| --- | --- |
-| `GET /api/health` | Returns configuration flags and active voice ID (never returns keys) |
-| `POST /api/assistant` | Sends prompt, optional webcam frame, history, and memories to Gemini (`gemini-3.5-flash-lite` with fast `google_search` fallback) |
-| `POST /api/tts` | Server-side ElevenLabs TTS proxy returning `audio/mpeg` (`mp3_22050_32`) |
-| `GET /api/desktop-files` | Lists downloadable Python companion files |
-| `GET /api/desktop-files/:filename` | Downloads an allowlisted file from `desktop/` |
+```text
+.
+├── .env.example                 # Environment variable template (no secrets)
+├── index.html                   # HTML entry point and web font imports
+├── metadata.json                # Application metadata and camera/mic permissions
+├── package.json                 # Node scripts and dependencies
+├── server.ts                    # Express + Vite server and multi-provider API routes
+├── vite.config.ts               # Vite + React + Tailwind v4 configuration
+├── src/
+│   ├── App.tsx                  # Main canvas, clap detector, voice loop, drawers
+│   ├── index.css                # Pure white & orange Tailwind v4 theme
+│   ├── main.tsx                 # React root bootstrap
+│   ├── types.ts                 # Shared TypeScript interfaces
+│   ├── components/
+│   │   ├── JigglyOrb.tsx        # Physics-driven Canvas 2D speaking orb
+│   │   └── ModelsDrawer.tsx     # Cloud/local provider selector & model detector
+│   └── data/
+│       └── models.ts            # Provider catalog, system prompt, tag parser, URL validator
+└── desktop/
+    ├── auctoritas_agent.py      # Local Python desktop bridge & standalone clap listener
+    ├── install_autostart.ps1    # Windows Startup shortcut installer
+    ├── requirements.txt         # Python dependencies
+    └── README.md                # Companion-specific quick notes
+```
+
+---
+
+## Security
+
+- **Server-side secret isolation:** Cloud API keys (`GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `ANTHROPIC_API_KEY`) are read exclusively from environment variables on the server and never bundled into client assets or exposed in UI inputs.
+- **Loopback-only local model calls:** Browser requests to Ollama and LM Studio enforce `http://` or `https://` URLs targeting `127.0.0.1` or `localhost` only.
+- **Authenticated PC execution:** `auctoritas_agent.py` binds exclusively to `127.0.0.1`, restricts CORS to localhost origins, and requires a per-session random `Bearer` pairing token held only in browser memory. Every command requires explicit user confirmation in the **Pilot** drawer.
+- **Validated file & URL handling:** `/api/desktop-files/:filename` serves strictly from an explicit allowlist, and `/open-url` permits only `http:` and `https:` schemes.
 
 ---
 
 ## Troubleshooting
 
-- **Voice falls back to browser speech:** Verify `ELEVENLABS_API_KEY` is set in `.env`, has the `text_to_speech` permission enabled, and restart `npm run dev`.
-- **Microphone / Camera blocked:** Use `http://localhost:3000` (not `0.0.0.0` or plain HTTP on a remote host) and allow browser mic/camera permissions.
-- **Voice input button doesn't transcribe:** Use Chrome or Edge; Firefox does not enable the Web Speech API by default. You can always type in the bottom prompt bar.
-- **Bridge says "Not reachable":** Make sure `python auctoritas_agent.py --listen` is running in a local terminal and that you copied the latest **Pairing Token** after restarting the script.
-- **Slow first clap response:** Click **Clap wake** (or tap the orb once) so the wake audio clip pre-warms in memory and the browser unlocks audio playback.
+| Symptom | Resolution |
+| :--- | :--- |
+| Browser speech plays instead of ElevenLabs | Confirm `ELEVENLABS_API_KEY` is set in `.env` with the `text_to_speech` permission enabled, then restart the server |
+| `402` error on a custom ElevenLabs voice ID | Free ElevenLabs plans restrict community/library voices via API; use premade voice `TX3LPaxmHKxFdv7VOQHJ` (Liam) or upgrade the ElevenLabs plan |
+| Ollama **Detect models** fails | Ensure `ollama serve` is running locally; if calling from a non-localhost origin, set `OLLAMA_ORIGINS` before starting Ollama |
+| Microphone or camera permission denied | Open the app via `http://localhost:3000` (secure context) and grant browser media permissions |
+| Voice transcription does not trigger | Use Chrome or Edge for Web Speech API support, or use the bottom text input bar |
+| Local bridge shows *Not reachable* | Confirm `python auctoritas_agent.py --listen` is running and paste the latest **Pairing Token** after each restart |
 
 ---
 
-## Security notes
+## License
 
-- All API keys (`GEMINI_API_KEY`, `ELEVENLABS_API_KEY`) stay exclusively on the server and in your local Python `.env` — never in browser code.
-- The local Python bridge binds strictly to `127.0.0.1`, restricts CORS to localhost origins, and requires a per-session random `Bearer` pairing token before executing commands or opening URLs.
-- Keep `.env` out of Git (it should remain ignored via `.gitignore`).
+Licensed under the Apache License, Version 2.0. See source file SPDX headers for details.

@@ -5,6 +5,29 @@ export type AssistantState =
   | 'thinking'
   | 'speaking';
 
+export type ProviderId =
+  | 'gemini'
+  | 'ollama'
+  | 'lmstudio'
+  | 'openrouter'
+  | 'openai'
+  | 'groq'
+  | 'anthropic';
+
+export interface ModelConfig {
+  provider: ProviderId;
+  model: string;
+  localBaseUrl?: string;
+}
+
+export interface ProviderStatus {
+  id: ProviderId;
+  label: string;
+  kind: 'cloud' | 'local';
+  configured: boolean;
+  envVar?: string;
+}
+
 export interface ActionStep {
   label: string;
   command?: string;

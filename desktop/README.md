@@ -15,7 +15,6 @@ Create a `.env` file in this folder:
 ```env
 ELEVENLABS_API_KEY=your_elevenlabs_key_here
 ELEVENLABS_VOICE_ID=TX3LPaxmHKxFdv7VOQHJ
-GEMINI_API_KEY=your_gemini_key_here
 ```
 
 `auctoritas_agent.py` uses **Liam** (`TX3LPaxmHKxFdv7VOQHJ`) at fast energetic speed (`1.16x`) and reads your key strictly via `get_elevenlabs_api_key()`.
