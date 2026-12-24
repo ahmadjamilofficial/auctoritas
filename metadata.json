@@ -1,0 +1,6 @@
+{
+  "name": "Waymo Dataset Workbench",
+  "description": "auctoritas — minimal voice-and-vision desktop AI assistant with clap activation, ElevenLabs speech, webcam awareness, and a Python desktop companion.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
