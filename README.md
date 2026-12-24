@@ -24,8 +24,8 @@ A minimal, pure white-and-orange desktop AI assistant combining a **React + Vite
 ## 1. Clone the repository
 
 ```bash
-git clone <YOUR_REPO_URL>
-cd <YOUR_REPO_FOLDER>
+git clone https://github.com/Ahmadjamilofficial/auctoritas.git
+cd auctoritas
 ```
 
 ---
