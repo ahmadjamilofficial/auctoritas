@@ -4,7 +4,6 @@ import {
   CameraOff,
   Check,
   Copy,
-  Download,
   ExternalLink,
   Hand,
   Mic,
@@ -16,21 +15,13 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { JigglyOrb } from './components/JigglyOrb';
-import { ModelsDrawer } from './components/ModelsDrawer';
-import {
-  PROVIDERS,
-  SYSTEM_INSTRUCTION,
-  extractTags,
-  isLoopbackHttpUrl,
-} from './data/models';
 import type {
   ActionPlan,
+  ActionStep,
   AssistantState,
   ChatTurn,
   GroundedSource,
   HealthStatus,
-  ModelConfig,
-  ProviderStatus,
   StepExecutionResult,
 } from './types';
 
@@ -60,7 +51,6 @@ interface SpeechRecognitionLike {
 
 const STORAGE_KEY_MEMORY = 'auctoritas_memories_v1';
 const STORAGE_KEY_CLAP = 'auctoritas_clap_pref_v1';
-const STORAGE_KEY_MODEL = 'auctoritas_model_config_v1';
 const WAKE_PHRASE = "Yeah—I'm here!";
 
 function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
@@ -83,93 +73,54 @@ function isSleepPhrase(text: string): boolean {
   );
 }
 
-async function callLocalModel(opts: {
-  config: ModelConfig;
-  message: string;
-  history: ChatTurn[];
-  memories: string[];
-  imageDataUrl?: string;
-  signal: AbortSignal;
-}): Promise<string> {
-  const def = PROVIDERS.find((p) => p.id === opts.config.provider);
-  const baseUrl = (opts.config.localBaseUrl || def?.defaultBaseUrl || '')
-    .trim()
-    .replace(/\/+$/, '');
-
-  if (!isLoopbackHttpUrl(baseUrl)) {
-    throw new Error('Local server URL must use http://127.0.0.1 or http://localhost.');
+function formatStepOutput(
+  step: ActionStep,
+  data: {
+    ok?: boolean;
+    stdout?: string;
+    stderr?: string;
+    error?: string;
+    output?: string;
+    url?: string;
+    app?: string;
+    system?: string;
+    release?: string;
+    machine?: string;
+    hostname?: string;
+    python?: string;
+    cpuCount?: number;
+    diskFreeGb?: number;
+    diskTotalGb?: number;
+    path?: string;
+    entries?: Array<{ name: string; type: string; sizeBytes?: number | null }>;
   }
-
-  const memorySection =
-    opts.memories.length > 0
-      ? `\n\nSaved user memory:\n${opts.memories.map((m) => `- ${m}`).join('\n')}`
-      : '';
-  const systemText = `${SYSTEM_INSTRUCTION}${memorySection}`;
-
-  if (opts.config.provider === 'ollama') {
-    const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: systemText },
-      ...opts.history.map((t) => ({ role: t.role, content: t.text })),
-    ];
-
-    if (opts.imageDataUrl) {
-      const base64Only = opts.imageDataUrl.replace(/^data:image\/[^;]+;base64,/, '');
-      messages.push({
-        role: 'user',
-        content: opts.message,
-        images: [base64Only],
-      });
-    } else {
-      messages.push({ role: 'user', content: opts.message });
-    }
-
-    const res = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: opts.signal,
-      body: JSON.stringify({
-        model: opts.config.model || 'llama3.2',
-        messages,
-        stream: false,
-      }),
-    });
-    if (!res.ok) throw new Error('Ollama request failed.');
-    const data = (await res.json()) as { message?: { content?: string } };
-    return String(data.message?.content || '');
+): string {
+  if (!data.ok && data.error) return data.error;
+  if (step.url) {
+    return data.ok ? `Opened ${data.url || step.url}` : data.error || 'Could not open URL.';
   }
-
-  // LM Studio (OpenAI-compatible loopback API)
-  const messages: Array<Record<string, unknown>> = [
-    { role: 'system', content: systemText },
-    ...opts.history.map((t) => ({ role: t.role, content: t.text })),
-  ];
-  if (opts.imageDataUrl) {
-    messages.push({
-      role: 'user',
-      content: [
-        { type: 'text', text: opts.message },
-        { type: 'image_url', image_url: { url: opts.imageDataUrl } },
-      ],
-    });
-  } else {
-    messages.push({ role: 'user', content: opts.message });
+  if (step.app) {
+    return data.output || (data.ok ? `Launched ${data.app || step.app}.` : 'Could not open app.');
   }
-
-  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal: opts.signal,
-    body: JSON.stringify({
-      model: opts.config.model || 'local-model',
-      messages,
-      max_tokens: 450,
-    }),
-  });
-  if (!res.ok) throw new Error('LM Studio request failed.');
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return String(data.choices?.[0]?.message?.content || '');
+  if (step.action === 'system_info') {
+    return [
+      `OS: ${data.system || 'Unknown'} ${data.release || ''} (${data.machine || ''})`,
+      `Host: ${data.hostname || 'local'}`,
+      `CPU cores: ${data.cpuCount ?? '?'}`,
+      `Disk free: ${data.diskFreeGb ?? '?'} GB / ${data.diskTotalGb ?? '?'} GB`,
+      `Python: ${data.python || '?'}`,
+    ].join('\n');
+  }
+  if (step.action === 'list_files') {
+    const list = (data.entries || [])
+      .map((e) => (e.type === 'dir' ? `[dir] ${e.name}` : `${e.name}`))
+      .join('\n');
+    return `${data.path || step.path || 'Desktop'}\n${list || '(empty folder)'}`;
+  }
+  return (
+    [data.stdout, data.stderr, data.output, data.error].filter(Boolean).join('\n').trim() ||
+    (data.ok ? 'Completed with no output.' : 'Command failed.')
+  );
 }
 
 export default function App() {
@@ -191,46 +142,19 @@ export default function App() {
       return [];
     }
   });
-  const [modelConfig, setModelConfig] = useState<ModelConfig>(() => {
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY_MODEL);
-      if (saved) {
-        const parsed = JSON.parse(saved) as Partial<ModelConfig>;
-        if (parsed && typeof parsed.provider === 'string' && typeof parsed.model === 'string') {
-          return {
-            provider: parsed.provider as ModelConfig['provider'],
-            model: parsed.model,
-            localBaseUrl: parsed.localBaseUrl,
-          };
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    return { provider: 'gemini', model: 'gemini-3.5-flash-lite' };
-  });
-  const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
 
   const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);
   const [sources, setSources] = useState<GroundedSource[]>([]);
   const [stepResults, setStepResults] = useState<Record<number, StepExecutionResult>>({});
   const [runningStepIdx, setRunningStepIdx] = useState<number | null>(null);
+  const [runningAllSteps, setRunningAllSteps] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [conversationMode, setConversationMode] = useState<boolean>(false);
   const [clapEnabled, setClapEnabled] = useState<boolean>(false);
   const [cameraEnabled, setCameraEnabled] = useState<boolean>(false);
-  const [activeDrawer, setActiveDrawer] = useState<
-    'none' | 'actions' | 'models' | 'desktop'
-  >('none');
-
+  const [pilotOpen, setPilotOpen] = useState<boolean>(false);
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [bridgeUrl, setBridgeUrl] = useState<string>('http://127.0.0.1:8765');
-  const [bridgeToken, setBridgeToken] = useState<string>('');
-  const [bridgeStatus, setBridgeStatus] = useState<'disconnected' | 'connected' | 'error'>(
-    'disconnected'
-  );
-  const [bridgeNote, setBridgeNote] = useState<string>('');
 
   const audioLevelRef = useRef<number>(0);
   const frequencyBinsRef = useRef<Uint8Array | null>(null);
@@ -256,7 +180,7 @@ export default function App() {
   const conversationModeRef = useRef<boolean>(conversationMode);
   const historyRef = useRef<ChatTurn[]>(history);
   const memoriesRef = useRef<string[]>(memories);
-  const modelConfigRef = useRef<ModelConfig>(modelConfig);
+  const healthRef = useRef<HealthStatus | null>(health);
   const startVoiceListenRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
@@ -280,35 +204,23 @@ export default function App() {
   }, [history]);
 
   useEffect(() => {
+    healthRef.current = health;
+  }, [health]);
+
+  useEffect(() => {
     memoriesRef.current = memories;
     try {
       window.localStorage.setItem(STORAGE_KEY_MEMORY, JSON.stringify(memories));
     } catch {
-      // Ignore
+      // Ignore storage errors
     }
   }, [memories]);
-
-  useEffect(() => {
-    modelConfigRef.current = modelConfig;
-    try {
-      window.localStorage.setItem(STORAGE_KEY_MODEL, JSON.stringify(modelConfig));
-    } catch {
-      // Ignore
-    }
-  }, [modelConfig]);
 
   useEffect(() => {
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: HealthStatus | null) => {
         if (data) setHealth(data);
-      })
-      .catch(() => undefined);
-
-    fetch('/api/providers')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { providers?: ProviderStatus[] } | null) => {
-        if (data?.providers) setProviderStatuses(data.providers);
       })
       .catch(() => undefined);
   }, []);
@@ -425,40 +337,37 @@ export default function App() {
     setState(clapEnabledRef.current ? 'armed' : 'idle');
   }, []);
 
-  const speakWithFallbackBrowserVoice = useCallback(
-    (text: string): Promise<void> => {
-      return new Promise((resolve) => {
-        if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-          resolve();
-          return;
-        }
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 1.15;
-        utterance.pitch = 1.04;
+  const speakWithFallbackBrowserVoice = useCallback((text: string): Promise<void> => {
+    return new Promise((resolve) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        resolve();
+        return;
+      }
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 1.15;
+      utterance.pitch = 1.04;
 
-        setState('speaking');
-        let tick = 0;
-        fallbackWaveRef.current = window.setInterval(() => {
-          tick += 0.4;
-          audioLevelRef.current = 0.3 + Math.abs(Math.sin(tick * 2.3)) * 0.45;
-        }, 45);
+      setState('speaking');
+      let tick = 0;
+      fallbackWaveRef.current = window.setInterval(() => {
+        tick += 0.4;
+        audioLevelRef.current = 0.3 + Math.abs(Math.sin(tick * 2.3)) * 0.45;
+      }, 45);
 
-        const done = () => {
-          clearInterval(fallbackWaveRef.current);
-          audioLevelRef.current = 0;
-          frequencyBinsRef.current = null;
-          setState(clapEnabledRef.current ? 'armed' : 'idle');
-          resolve();
-        };
+      const done = () => {
+        clearInterval(fallbackWaveRef.current);
+        audioLevelRef.current = 0;
+        frequencyBinsRef.current = null;
+        setState(clapEnabledRef.current ? 'armed' : 'idle');
+        resolve();
+      };
 
-        utterance.onend = done;
-        utterance.onerror = done;
-        window.speechSynthesis.speak(utterance);
-      });
-    },
-    []
-  );
+      utterance.onend = done;
+      utterance.onerror = done;
+      window.speechSynthesis.speak(utterance);
+    });
+  }, []);
 
   const speakText = useCallback(
     async (text: string, continueListening = false) => {
@@ -539,7 +448,7 @@ export default function App() {
       requestAbortRef.current?.abort();
       const controller = new AbortController();
       requestAbortRef.current = controller;
-      const timeoutId = window.setTimeout(() => controller.abort(), 22000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
 
       stopSpeaking();
       setInputText('');
@@ -547,93 +456,60 @@ export default function App() {
       setSubtitle('...');
 
       const imageDataUrl = captureWebcamFrame() ?? undefined;
-      const activeConfig = modelConfigRef.current;
 
       try {
-        let replyText = '';
-        let nextPlan: ActionPlan | null = null;
-        let nextMemory: string | null = null;
-        let nextSources: GroundedSource[] = [];
-
-        if (activeConfig.provider === 'ollama' || activeConfig.provider === 'lmstudio') {
-          const rawLocal = await callLocalModel({
-            config: activeConfig,
+        // Model provider, model ID, and keys are strictly driven by the CLI config on the server.
+        const res = await fetch('/api/assistant', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
             message: prompt,
+            imageDataUrl,
             history: historyRef.current.slice(-6),
             memories: memoriesRef.current.slice(-16),
-            imageDataUrl,
-            signal: controller.signal,
-          });
-          const parsed = extractTags(rawLocal);
-          replyText = parsed.reply;
-          nextPlan = parsed.actionPlan;
-          nextMemory = parsed.memoryToSave;
-        } else {
-          const res = await fetch('/api/assistant', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              message: prompt,
-              imageDataUrl,
-              history: historyRef.current.slice(-6),
-              memories: memoriesRef.current.slice(-16),
-              provider: activeConfig.provider,
-              model: activeConfig.model,
-            }),
-          });
+          }),
+        });
 
-          const data = (await res.json()) as {
-            reply?: string;
-            actionPlan?: ActionPlan | null;
-            memoryToSave?: string | null;
-            sources?: GroundedSource[];
-          };
+        const data = (await res.json()) as {
+          reply?: string;
+          actionPlan?: ActionPlan | null;
+          memoryToSave?: string | null;
+          sources?: GroundedSource[];
+        };
 
-          if (!res.ok || !data.reply) {
-            setSubtitle('Say that one more time?');
-            setState(clapEnabledRef.current ? 'armed' : 'idle');
-            return;
-          }
-
-          replyText = data.reply;
-          nextPlan = data.actionPlan ?? null;
-          nextMemory = data.memoryToSave ?? null;
-          nextSources = Array.isArray(data.sources) ? data.sources : [];
-        }
-
-        if (!replyText) {
-          replyText = 'Right here—say that again?';
+        if (!res.ok || !data.reply) {
+          setSubtitle('Say that one more time?');
+          setState(clapEnabledRef.current ? 'armed' : 'idle');
+          return;
         }
 
         setHistory((prev) => [
           ...prev.slice(-8),
           { role: 'user', text: prompt },
-          { role: 'assistant', text: replyText },
+          { role: 'assistant', text: data.reply! },
         ]);
-        setSubtitle(replyText);
+        setSubtitle(data.reply);
 
-        if (nextMemory) {
+        if (data.memoryToSave) {
           setMemories((prev) =>
-            prev.includes(nextMemory!) ? prev : [...prev.slice(-29), nextMemory!]
+            prev.includes(data.memoryToSave!)
+              ? prev
+              : [...prev.slice(-29), data.memoryToSave!]
           );
         }
 
-        if (nextPlan) {
-          setActionPlan(nextPlan);
+        if (data.actionPlan) {
+          setActionPlan(data.actionPlan);
           setStepResults({});
         }
-        if (nextSources.length > 0) {
-          setSources(nextSources);
+        if (Array.isArray(data.sources) && data.sources.length > 0) {
+          setSources(data.sources);
         }
 
-        await speakText(replyText, fromVoice && conversationModeRef.current);
+        await speakText(data.reply, fromVoice && conversationModeRef.current);
       } catch {
-        setSubtitle(
-          activeConfig.provider === 'ollama' || activeConfig.provider === 'lmstudio'
-            ? `Could not reach ${activeConfig.provider} locally. Check Models.`
-            : 'Say that one more time?'
-        );
+        setSubtitle('Say that one more time?');
         setState(clapEnabledRef.current ? 'armed' : 'idle');
       } finally {
         clearTimeout(timeoutId);
@@ -920,61 +796,45 @@ export default function App() {
     };
   }, []);
 
-  async function testDesktopBridge() {
-    setBridgeNote('Checking local bridge...');
-    try {
-      const cleanUrl = bridgeUrl.trim().replace(/\/+$/, '');
-      const res = await fetch(`${cleanUrl}/health`);
-      if (!res.ok) throw new Error('Bridge returned an error.');
-      const data = (await res.json()) as { platform?: string; agent?: string };
-      if (data.agent !== 'auctoritas-desktop') {
-        throw new Error('Unexpected service on that port.');
-      }
-      setBridgeStatus('connected');
-      setBridgeNote(`Connected (${data.platform || 'desktop'})`);
-    } catch {
-      setBridgeStatus('error');
-      setBridgeNote('Not reachable. Run python auctoritas_agent.py locally.');
-    }
-  }
+  async function runStepOnDesktop(idx: number, step: ActionStep): Promise<boolean> {
+    const bridgeReady = Boolean(healthRef.current?.pcBridgeAvailable);
 
-  async function runStepOnDesktop(
-    idx: number,
-    command?: string,
-    url?: string,
-    commentary?: string
-  ) {
-    if (url && bridgeStatus !== 'connected') {
-      window.open(url, '_blank', 'noopener,noreferrer');
+    if (step.url && !bridgeReady) {
+      window.open(step.url, '_blank', 'noopener,noreferrer');
       setStepResults((prev) => ({
         ...prev,
-        [idx]: { ok: true, output: `Opened ${url} in browser.` },
+        [idx]: { ok: true, output: `Opened ${step.url} in browser.` },
       }));
-      return;
-    }
-
-    if (bridgeStatus !== 'connected' || !bridgeToken.trim()) {
-      setActiveDrawer('desktop');
-      setBridgeNote('Connect your local Python bridge and paste the session Pairing Token.');
-      return;
+      return true;
     }
 
     setRunningStepIdx(idx);
-    if (commentary) {
-      setSubtitle(commentary);
-      void speakText(commentary, false);
+    if (step.commentary) {
+      setSubtitle(step.commentary);
+      void speakText(step.commentary, false);
+    }
+
+    let endpointPath = '/api/pc/execute';
+    let payload: Record<string, unknown> = { command: step.command || '' };
+    if (step.url) {
+      endpointPath = '/api/pc/open-url';
+      payload = { url: step.url };
+    } else if (step.app) {
+      endpointPath = '/api/pc/open-app';
+      payload = { app: step.app };
+    } else if (step.action === 'system_info') {
+      endpointPath = '/api/pc/system-info';
+      payload = {};
+    } else if (step.action === 'list_files') {
+      endpointPath = '/api/pc/list-files';
+      payload = { path: step.path || 'Desktop' };
     }
 
     try {
-      const cleanUrl = bridgeUrl.trim().replace(/\/+$/, '');
-      const endpoint = url ? `${cleanUrl}/open-url` : `${cleanUrl}/execute`;
-      const res = await fetch(endpoint, {
+      const res = await fetch(endpointPath, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bridgeToken.trim()}`,
-        },
-        body: JSON.stringify(url ? { url } : { command }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
 
       const data = (await res.json()) as {
@@ -982,36 +842,56 @@ export default function App() {
         stdout?: string;
         stderr?: string;
         error?: string;
+        output?: string;
         durationMs?: number;
         url?: string;
+        app?: string;
+        system?: string;
+        release?: string;
+        machine?: string;
+        hostname?: string;
+        python?: string;
+        cpuCount?: number;
+        diskFreeGb?: number;
+        diskTotalGb?: number;
+        path?: string;
+        entries?: Array<{ name: string; type: string; sizeBytes?: number | null }>;
       };
-
-      const output = url
-        ? data.ok
-          ? `Opened ${data.url || url}`
-          : data.error || 'Could not open URL.'
-        : [data.stdout, data.stderr, data.error].filter(Boolean).join('\n').trim() ||
-          (data.ok ? 'Completed with no output.' : 'Command failed.');
 
       setStepResults((prev) => ({
         ...prev,
         [idx]: {
           ok: Boolean(data.ok),
-          output,
+          output: formatStepOutput(step, data),
           error: data.ok ? undefined : data.error,
           durationMs: data.durationMs,
         },
       }));
-    } catch (err) {
+      return Boolean(data.ok);
+    } catch {
       setStepResults((prev) => ({
         ...prev,
         [idx]: {
           ok: false,
-          output: err instanceof Error ? err.message : 'Failed to contact desktop bridge.',
+          output: 'Start via npm run auctoritas (or configure with npm run pc) for local PC control.',
         },
       }));
+      return false;
     } finally {
       setRunningStepIdx(null);
+    }
+  }
+
+  async function runAllStepsOnDesktop() {
+    if (!actionPlan || runningAllSteps) return;
+    setRunningAllSteps(true);
+    try {
+      for (let i = 0; i < actionPlan.steps.length; i++) {
+        const ok = await runStepOnDesktop(i, actionPlan.steps[i]);
+        if (!ok) break;
+      }
+    } finally {
+      setRunningAllSteps(false);
     }
   }
 
@@ -1020,9 +900,6 @@ export default function App() {
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey(null), 1500);
   }
-
-  const activeProviderLabel =
-    PROVIDERS.find((p) => p.id === modelConfig.provider)?.label || 'Gemini';
 
   const stateLabel =
     state === 'armed'
@@ -1035,7 +912,7 @@ export default function App() {
           ? 'thinking'
           : state === 'speaking'
             ? 'speaking'
-            : `${activeProviderLabel} · ready`;
+            : `${health?.activeModel || health?.defaultModel || 'openai/gpt-oss-120b'} · ready`;
 
   return (
     <div className="relative flex min-h-screen flex-col bg-white text-neutral-900">
@@ -1044,43 +921,23 @@ export default function App() {
           auctoritas
         </span>
 
-        <span className="hidden whitespace-nowrap text-xs font-medium text-neutral-400 sm:inline">
+        <span className="hidden whitespace-nowrap font-mono text-[11px] text-neutral-400 sm:inline">
           {stateLabel}
         </span>
 
-        <div className="flex shrink-0 items-center gap-6 text-sm font-medium">
-          <button
-            type="button"
-            onClick={() => setActiveDrawer((d) => (d === 'models' ? 'none' : 'models'))}
-            className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#ff5500] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff5500]/40 rounded ${
-              activeDrawer === 'models' ? 'text-[#ff5500]' : 'text-neutral-600'
-            }`}
-          >
-            Models
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveDrawer((d) => (d === 'actions' ? 'none' : 'actions'))}
-            className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#ff5500] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff5500]/40 rounded ${
-              activeDrawer === 'actions' ? 'text-[#ff5500]' : 'text-neutral-600'
-            }`}
-          >
-            {actionPlan
-              ? `Pilot · ${actionPlan.steps.length}`
-              : memories.length > 0
-                ? `Pilot · ${memories.length}`
-                : 'Pilot'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveDrawer((d) => (d === 'desktop' ? 'none' : 'desktop'))}
-            className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#ff5500] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff5500]/40 rounded ${
-              activeDrawer === 'desktop' ? 'text-[#ff5500]' : 'text-neutral-600'
-            }`}
-          >
-            Desktop
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setPilotOpen((open) => !open)}
+          className={`whitespace-nowrap shrink-0 rounded text-sm font-medium transition-colors hover:text-[#ff5500] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff5500]/40 ${
+            pilotOpen ? 'text-[#ff5500]' : 'text-neutral-600'
+          }`}
+        >
+          {actionPlan
+            ? `Pilot · ${actionPlan.steps.length}`
+            : memories.length > 0
+              ? `Pilot · ${memories.length}`
+              : 'Pilot'}
+        </button>
       </header>
 
       <main className="relative flex flex-1 flex-col items-center justify-center px-6 pb-8">
@@ -1215,22 +1072,13 @@ export default function App() {
         </form>
       </footer>
 
-      {activeDrawer === 'models' && (
-        <ModelsDrawer
-          config={modelConfig}
-          providerStatuses={providerStatuses}
-          onChange={setModelConfig}
-          onClose={() => setActiveDrawer('none')}
-        />
-      )}
-
-      {activeDrawer === 'actions' && (
+      {pilotOpen && (
         <aside className="fixed inset-y-0 right-0 z-30 flex w-full max-w-md flex-col border-l border-neutral-200 bg-white">
           <div className="flex items-center justify-between border-b border-neutral-100 px-6 py-5">
             <h2 className="text-sm font-semibold text-neutral-900">Pilot &amp; Memory</h2>
             <button
               type="button"
-              onClick={() => setActiveDrawer('none')}
+              onClick={() => setPilotOpen(false)}
               aria-label="Close pilot panel"
               className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
             >
@@ -1239,16 +1087,19 @@ export default function App() {
           </div>
 
           <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
-            {!actionPlan && sources.length === 0 ? (
+            {!actionPlan && sources.length === 0 && (
               <div className="space-y-3">
                 <p className="text-sm text-neutral-500">
                   Say &ldquo;pilot mode&rdquo; followed by a desktop task to generate
-                  PowerShell steps with live commentary.
+                  executable steps. Models, voice ID, and PC access are configured via
+                  CLI (<code className="font-mono text-xs text-neutral-700">npm run model</code>,{' '}
+                  <code className="font-mono text-xs text-neutral-700">npm run voice</code>,{' '}
+                  <code className="font-mono text-xs text-neutral-700">npm run pc</code>).
                 </p>
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveDrawer('none');
+                    setPilotOpen(false);
                     void submitPrompt('Pilot mode: search and install the PyTorch library', false);
                   }}
                   className="inline-flex min-h-[38px] items-center rounded-full border border-orange-200 px-4 py-1.5 text-xs font-medium text-[#ff5500] transition-colors hover:bg-[#fff2eb]"
@@ -1256,23 +1107,45 @@ export default function App() {
                   Try: Pilot mode install PyTorch
                 </button>
               </div>
-            ) : null}
+            )}
 
             {actionPlan && (
               <div className="space-y-4">
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-neutral-900">
-                    {actionPlan.goal}
-                  </p>
-                  <p className="text-xs leading-relaxed text-neutral-500">
-                    {actionPlan.summary} · {actionPlan.shell}
-                  </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-neutral-900">
+                      {actionPlan.goal}
+                    </p>
+                    <p className="text-xs leading-relaxed text-neutral-500">
+                      {actionPlan.summary} · {actionPlan.shell}
+                    </p>
+                  </div>
+                  {actionPlan.steps.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={runningAllSteps || runningStepIdx !== null}
+                      onClick={() => void runAllStepsOnDesktop()}
+                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#ff5500] px-3 py-1 text-xs font-medium text-[#ff5500] transition-colors hover:bg-[#fff2eb] disabled:opacity-50"
+                    >
+                      <Play className="h-3 w-3" aria-hidden="true" />
+                      {runningAllSteps ? 'Running' : 'Run all'}
+                    </button>
+                  )}
                 </div>
 
                 <div className="divide-y divide-neutral-100">
                   {actionPlan.steps.map((step, idx) => {
                     const result = stepResults[idx];
                     const isRunning = runningStepIdx === idx;
+                    const actionVerb = step.url
+                      ? 'Open'
+                      : step.app
+                        ? 'Launch'
+                        : step.action === 'system_info'
+                          ? 'Inspect'
+                          : step.action === 'list_files'
+                            ? 'List'
+                            : 'Run';
                     return (
                       <div key={`${step.label}-${idx}`} className="space-y-2.5 py-4">
                         <div className="flex items-start justify-between gap-3">
@@ -1288,21 +1161,28 @@ export default function App() {
                           </div>
                           <button
                             type="button"
-                            disabled={isRunning}
-                            onClick={() =>
-                              void runStepOnDesktop(
-                                idx,
-                                step.command,
-                                step.url,
-                                step.commentary
-                              )
-                            }
+                            disabled={isRunning || runningAllSteps}
+                            onClick={() => void runStepOnDesktop(idx, step)}
                             className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#ff5500] px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-[#e64b00] disabled:bg-neutral-200 disabled:text-neutral-500"
                           >
                             <Play className="h-3 w-3" aria-hidden="true" />
-                            {isRunning ? 'Running' : step.url ? 'Open' : 'Run'}
+                            {isRunning ? 'Running' : actionVerb}
                           </button>
                         </div>
+
+                        {step.app && (
+                          <p className="font-mono text-xs text-neutral-600">
+                            app: {step.app}
+                          </p>
+                        )}
+
+                        {step.action && (
+                          <p className="font-mono text-xs text-neutral-600">
+                            {step.action === 'list_files'
+                              ? `list_files: ${step.path || 'Desktop'}`
+                              : 'system_info'}
+                          </p>
+                        )}
 
                         {step.command && (
                           <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2">
@@ -1410,122 +1290,6 @@ export default function App() {
                 </ul>
               </div>
             )}
-          </div>
-        </aside>
-      )}
-
-      {activeDrawer === 'desktop' && (
-        <aside className="fixed inset-y-0 right-0 z-30 flex w-full max-w-md flex-col border-l border-neutral-200 bg-white">
-          <div className="flex items-center justify-between border-b border-neutral-100 px-6 py-5">
-            <h2 className="text-sm font-semibold text-neutral-900">Desktop companion</h2>
-            <button
-              type="button"
-              onClick={() => setActiveDrawer('none')}
-              aria-label="Close desktop panel"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5 text-sm">
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-neutral-400">Voice &amp; model</p>
-              <div className="divide-y divide-neutral-100 text-xs">
-                <div className="flex items-center justify-between py-2">
-                  <span className="text-neutral-600">AI model</span>
-                  <span className="truncate font-mono text-neutral-900">
-                    {activeProviderLabel} / {modelConfig.model}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between py-2">
-                  <span className="text-neutral-600">ElevenLabs voice</span>
-                  <span className="font-medium text-neutral-900">
-                    {health?.voiceLabel || 'Liam (Energetic)'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between py-2">
-                  <span className="text-neutral-600">Voice ID</span>
-                  <span className="font-mono text-neutral-900">
-                    {health?.voiceId || 'TX3LPaxmHKxFdv7VOQHJ'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between py-2">
-                  <span className="text-neutral-600">ElevenLabs status</span>
-                  <span className="font-medium text-neutral-900">
-                    {health?.elevenlabsConfigured ? 'Ready' : 'Pending key'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-3 border-t border-neutral-100 pt-5">
-              <p className="text-xs font-medium text-neutral-400">
-                Download Python agent
-              </p>
-              <p className="text-xs leading-relaxed text-neutral-600">
-                Install on Windows with auto-start so auctoritas launches when you
-                open your PC and wakes immediately on a clap.
-              </p>
-              <div className="flex flex-col gap-2">
-                {[
-                  { file: 'auctoritas_agent.py', label: 'auctoritas_agent.py' },
-                  { file: 'install_autostart.ps1', label: 'install_autostart.ps1' },
-                  { file: 'requirements.txt', label: 'requirements.txt' },
-                  { file: 'README.md', label: 'README.md' },
-                ].map((item) => (
-                  <a
-                    key={item.file}
-                    href={`/api/desktop-files/${item.file}`}
-                    download={item.file}
-                    className="flex min-h-[40px] items-center justify-between rounded-lg border border-neutral-200 px-3.5 py-2 font-mono text-xs text-neutral-800 transition-colors hover:border-[#ff5500] hover:text-[#ff5500]"
-                  >
-                    <span>{item.label}</span>
-                    <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  </a>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-3 border-t border-neutral-100 pt-5">
-              <p className="text-xs font-medium text-neutral-400">
-                Connect local bridge
-              </p>
-              <div className="space-y-2.5">
-                <input
-                  type="text"
-                  value={bridgeUrl}
-                  onChange={(e) => setBridgeUrl(e.target.value)}
-                  placeholder="http://127.0.0.1:8765"
-                  className="w-full rounded-lg border border-neutral-200 px-3 py-2 font-mono text-xs text-neutral-900 focus:border-[#ff5500] focus:outline-none"
-                />
-                <input
-                  type="password"
-                  value={bridgeToken}
-                  onChange={(e) => setBridgeToken(e.target.value)}
-                  placeholder="Paste Pairing Token from terminal"
-                  className="w-full rounded-lg border border-neutral-200 px-3 py-2 font-mono text-xs text-neutral-900 focus:border-[#ff5500] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void testDesktopBridge()}
-                  className="inline-flex min-h-[38px] w-full items-center justify-center rounded-full bg-[#ff5500] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#e64b00]"
-                >
-                  Connect bridge
-                </button>
-                {bridgeNote && (
-                  <p
-                    className={`text-xs ${
-                      bridgeStatus === 'connected'
-                        ? 'text-[#ff5500]'
-                        : 'text-neutral-500'
-                    }`}
-                  >
-                    {bridgeNote}
-                  </p>
-                )}
-              </div>
-            </div>
           </div>
         </aside>
       )}

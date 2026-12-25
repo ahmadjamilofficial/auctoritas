@@ -3,9 +3,18 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "bin": {
+    "auctoritas": "./bin/auctoritas.mjs"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
+    "setup": "node bin/auctoritas.mjs setup",
+    "auctoritas": "node bin/auctoritas.mjs start",
+    "model": "node bin/auctoritas.mjs model",
+    "voice": "node bin/auctoritas.mjs voice",
+    "pc": "node bin/auctoritas.mjs pc",
+    "config": "node bin/auctoritas.mjs config",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

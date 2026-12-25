@@ -1,4 +1,4 @@
-import type { ActionPlan, ProviderId } from '../types';
+import type { ActionPlan, ActionStep, ProviderId } from '../types';
 
 export interface ModelPreset {
   id: string;
@@ -17,17 +17,18 @@ export interface ProviderDefinition {
   presets: ModelPreset[];
 }
 
+export const DEFAULT_MODEL_ID = 'openai/gpt-oss-120b';
+
 export const PROVIDERS: ProviderDefinition[] = [
   {
-    id: 'gemini',
-    label: 'Gemini',
+    id: 'default',
+    label: 'Default',
     kind: 'cloud',
-    envVar: 'GEMINI_API_KEY',
-    note: 'Fast default cloud model with webcam vision and web search.',
+    note: 'Primary ultra-fast cloud engine powered by openai/gpt-oss-120b.',
     presets: [
-      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', note: 'Fastest (~1s)', vision: true },
-      { id: 'gemini-helium', label: 'Gemini Helium', note: 'Balanced', vision: true },
-      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', note: 'Deeper reasoning', vision: true },
+      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B', note: 'Default · Ultra-fast' },
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', note: 'Balanced' },
+      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B', note: 'Instant' },
     ],
   },
   {
@@ -55,16 +56,28 @@ export const PROVIDERS: ProviderDefinition[] = [
     ],
   },
   {
+    id: 'gemini',
+    label: 'Gemini',
+    kind: 'cloud',
+    envVar: 'GEMINI_API_KEY',
+    note: 'Cloud multimodal model with webcam vision and web search.',
+    presets: [
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', note: 'Fastest (~1s)', vision: true },
+      { id: 'gemini-helium', label: 'Gemini Helium', note: 'Balanced', vision: true },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', note: 'Deeper reasoning', vision: true },
+    ],
+  },
+  {
     id: 'openrouter',
     label: 'OpenRouter',
     kind: 'cloud',
     envVar: 'OPENROUTER_API_KEY',
-    note: 'Unified gateway for free & paid models (Llama, Gemma, Claude, GPT).',
+    note: 'Unified gateway for free & paid models.',
     presets: [
+      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B', note: '120B open model' },
       { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B', note: 'Free tier' },
       { id: 'google/gemma-3-27b-it:free', label: 'Gemma 3 27B', note: 'Free tier', vision: true },
-      { id: 'openai/gpt-4o-mini', label: 'GPT-4o mini', note: 'Fast & cheap', vision: true },
-      { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet', note: 'Strong coding', vision: true },
+      { id: 'openai/gpt-4o-mini', label: 'GPT-4o mini', note: 'Fast & vision', vision: true },
     ],
   },
   {
@@ -76,17 +89,6 @@ export const PROVIDERS: ProviderDefinition[] = [
     presets: [
       { id: 'gpt-4o-mini', label: 'GPT-4o mini', note: 'Fast', vision: true },
       { id: 'gpt-4o', label: 'GPT-4o', note: 'Capable', vision: true },
-    ],
-  },
-  {
-    id: 'groq',
-    label: 'Groq',
-    kind: 'cloud',
-    envVar: 'GROQ_API_KEY',
-    note: 'Ultra-low latency cloud inference for open models.',
-    presets: [
-      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', note: 'Balanced & fast' },
-      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B', note: 'Instant' },
     ],
   },
   {
@@ -117,28 +119,22 @@ Memory:
 Webcam vision:
 - If an image is attached, react fast ("Ahh, got it—") and clearly say what is placed there in 1–2 sentences.
 
-Pilot Mode / PC tasks:
-- When asked to open tabs, search docs, install libraries (like PyTorch), or run PC commands, give a quick energetic line AND append ONE JSON block inside <action_plan>...</action_plan>:
+Pilot Mode / PC access:
+- You have a connected local PC companion. When asked to open an app, open a website/tab, check system info, list files, search docs, install libraries (like PyTorch), or run terminal commands, give a quick energetic spoken line AND append ONE JSON block inside <action_plan>...</action_plan>.
+- Supported step fields (use the cleanest one per step):
+  - "app": open an allowlisted desktop app ("chrome", "edge", "firefox", "vscode", "notepad", "calculator", "explorer", "terminal", "powershell", "cmd", "settings", "spotify", "discord")
+  - "url": open an http/https tab
+  - "action": "system_info" or "list_files" (with optional "path": "Desktop" | "Documents" | "Downloads")
+  - "command": shell command to run in PowerShell/bash (e.g. pip install & validate)
+Example:
 {
-  "goal": "Short title",
+  "goal": "Install PyTorch",
   "shell": "powershell",
-  "summary": "One short line",
+  "summary": "Opens docs, installs PyTorch, and validates it.",
   "steps": [
-    {
-      "label": "Open docs",
-      "url": "https://pytorch.org/get-started/locally/",
-      "commentary": "Pulling up the docs right now."
-    },
-    {
-      "label": "Install PyTorch",
-      "command": "pip install torch torchvision torchaudio",
-      "commentary": "Installing PyTorch."
-    },
-    {
-      "label": "Validate install",
-      "command": "python -c \"import torch; print(torch.__version__, torch.cuda.is_available())\"",
-      "commentary": "Checking the version."
-    }
+    { "label": "Open PyTorch docs", "url": "https://pytorch.org/get-started/locally/", "commentary": "Pulling up the docs." },
+    { "label": "Install PyTorch", "command": "pip install torch torchvision torchaudio", "commentary": "Installing PyTorch now." },
+    { "label": "Validate install", "command": "python -c \"import torch; print(torch.__version__, torch.cuda.is_available())\"", "commentary": "Checking the version." }
   ]
 }`;
 
@@ -166,7 +162,7 @@ export function extractTags(rawText: string): {
     try {
       const parsed = JSON.parse(planMatch[1]) as Partial<ActionPlan>;
       if (parsed && typeof parsed.goal === 'string' && Array.isArray(parsed.steps)) {
-        const validSteps = parsed.steps
+        const validSteps: ActionStep[] = parsed.steps
           .filter((s) => s && typeof s.label === 'string')
           .slice(0, 8)
           .map((s) => ({
@@ -176,6 +172,12 @@ export function extractTags(rawText: string): {
               typeof s.url === 'string' && /^https?:\/\//i.test(s.url)
                 ? s.url.slice(0, 500)
                 : undefined,
+            app: typeof s.app === 'string' ? s.app.trim().toLowerCase().slice(0, 40) : undefined,
+            action:
+              s.action === 'system_info' || s.action === 'list_files'
+                ? s.action
+                : undefined,
+            path: typeof s.path === 'string' ? s.path.slice(0, 160) : undefined,
             commentary:
               typeof s.commentary === 'string' ? s.commentary.slice(0, 280) : '',
           }));

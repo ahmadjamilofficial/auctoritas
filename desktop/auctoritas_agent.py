@@ -1,16 +1,16 @@
 """
-auctoritas — Local Python Desktop Companion & Bridge
+auctoritas — Local Python Desktop Companion & PC Bridge
 Runs on your PC desktop to provide:
-  1. Environment-based ElevenLabs voice synthesis (voice ID: mzgws3Unv9H6dssSENOX)
-  2. Real clap-to-wake microphone detection (standalone --listen mode)
-  3. Webcam frame capture (standalone --listen mode)
-  4. Authenticated local desktop bridge (127.0.0.1:8765) for opening browser tabs
-     and running approved PowerShell/bash commands from the auctoritas UI.
-
-Setup:
-  pip install -r requirements.txt
-  cp .env.example .env   # add ELEVENLABS_API_KEY
-  python auctoritas_agent.py
+  1. Environment-based ElevenLabs voice synthesis (Liam — TX3LPaxmHKxFdv7VOQHJ)
+  2. Real clap-to-wake microphone detection (--listen mode)
+  3. Webcam frame capture helper
+  4. Authenticated local PC bridge (127.0.0.1:8765):
+     - /open-url     Open http/https URLs in the default browser
+     - /open-app     Launch allowlisted desktop applications cross-platform
+     - /system-info  Return OS, CPU, disk, and environment overview
+     - /list-files   List files safely within the user's home directory
+     - /execute      Run approved PowerShell/bash commands
+     - /speak        Play speech locally via ElevenLabs
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ import time
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Optional
 
 from dotenv import load_dotenv
@@ -37,7 +39,54 @@ load_dotenv()
 DEFAULT_VOICE_ID = "TX3LPaxmHKxFdv7VOQHJ"  # Liam — energetic premade voice
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 8765
-SESSION_TOKEN = secrets.token_urlsafe(24)
+SESSION_TOKEN = os.getenv("AUCTORITAS_BRIDGE_TOKEN", "").strip() or secrets.token_urlsafe(24)
+ALLOW_SHELL = os.getenv("AUCTORITAS_ALLOW_SHELL", "1").strip().lower() not in ("0", "false", "no", "off")
+
+# Explicit cross-platform allowlist for safe app launching (no shell string concatenation)
+WINDOWS_APPS: dict[str, list[str]] = {
+    "chrome": ["cmd", "/c", "start", "", "chrome"],
+    "edge": ["cmd", "/c", "start", "", "msedge"],
+    "firefox": ["cmd", "/c", "start", "", "firefox"],
+    "vscode": ["cmd", "/c", "code"],
+    "code": ["cmd", "/c", "code"],
+    "notepad": ["notepad.exe"],
+    "calculator": ["calc.exe"],
+    "calc": ["calc.exe"],
+    "explorer": ["explorer.exe"],
+    "terminal": ["cmd", "/c", "start", "wt.exe"],
+    "powershell": ["cmd", "/c", "start", "powershell.exe"],
+    "cmd": ["cmd", "/c", "start", "cmd.exe"],
+    "settings": ["cmd", "/c", "start", "ms-settings:"],
+    "spotify": ["cmd", "/c", "start", "spotify:"],
+    "discord": ["cmd", "/c", "start", "discord:"],
+}
+
+MACOS_APPS: dict[str, list[str]] = {
+    "chrome": ["open", "-a", "Google Chrome"],
+    "firefox": ["open", "-a", "Firefox"],
+    "safari": ["open", "-a", "Safari"],
+    "vscode": ["open", "-a", "Visual Studio Code"],
+    "code": ["open", "-a", "Visual Studio Code"],
+    "calculator": ["open", "-a", "Calculator"],
+    "terminal": ["open", "-a", "Terminal"],
+    "settings": ["open", "-a", "System Settings"],
+    "spotify": ["open", "-a", "Spotify"],
+    "discord": ["open", "-a", "Discord"],
+    "finder": ["open", str(Path.home())],
+    "explorer": ["open", str(Path.home())],
+}
+
+LINUX_APPS: dict[str, list[str]] = {
+    "chrome": ["google-chrome"],
+    "firefox": ["firefox"],
+    "vscode": ["code"],
+    "code": ["code"],
+    "terminal": ["x-terminal-emulator"],
+    "calculator": ["gnome-calculator"],
+    "explorer": ["xdg-open", str(Path.home())],
+    "spotify": ["spotify"],
+    "discord": ["discord"],
+}
 
 
 def get_elevenlabs_api_key() -> str:
@@ -135,6 +184,67 @@ def safe_open_url(url: str) -> dict[str, Any]:
     return {"ok": bool(opened), "url": url.strip()}
 
 
+def safe_open_app(app_name: str) -> dict[str, Any]:
+    """Launch an allowlisted desktop application without shell injection."""
+    key = app_name.strip().lower()
+    system = platform.system().lower()
+    if system == "windows":
+        cmd = WINDOWS_APPS.get(key)
+    elif system == "darwin":
+        cmd = MACOS_APPS.get(key)
+    else:
+        cmd = LINUX_APPS.get(key)
+
+    if not cmd:
+        supported = sorted(
+            (WINDOWS_APPS if system == "windows" else MACOS_APPS if system == "darwin" else LINUX_APPS).keys()
+        )
+        raise ValueError(f"App '{app_name}' is not in the allowlist. Supported: {', '.join(supported)}")
+
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"ok": True, "app": key, "output": f"Launched {key}."}
+
+
+def get_system_info() -> dict[str, Any]:
+    """Return concise local machine info."""
+    home = Path.home()
+    disk = shutil.disk_usage(home)
+    return {
+        "ok": True,
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "hostname": platform.node(),
+        "python": platform.python_version(),
+        "cpuCount": os.cpu_count() or 1,
+        "diskFreeGb": round(disk.free / (1024 ** 3), 1),
+        "diskTotalGb": round(disk.total / (1024 ** 3), 1),
+        "home": str(home),
+    }
+
+
+def list_home_files(subpath: str = "Desktop") -> dict[str, Any]:
+    """List files strictly confined inside the user's home directory."""
+    home = Path.home().resolve()
+    rel = subpath.strip().lstrip("/\\") or "Desktop"
+    target = (home / rel).resolve()
+    if target != home and home not in target.parents:
+        raise ValueError("Path must stay inside your home directory.")
+    if not target.exists() or not target.is_dir():
+        raise ValueError(f"Folder not found: {rel}")
+
+    entries = []
+    for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:60]:
+        entries.append(
+            {
+                "name": item.name,
+                "type": "dir" if item.is_dir() else "file",
+                "sizeBytes": item.stat().st_size if item.is_file() else None,
+            }
+        )
+    return {"ok": True, "path": str(target), "entries": entries}
+
+
 def run_desktop_command(command: str, timeout_seconds: int = 180) -> dict[str, Any]:
     """Execute an approved desktop command using PowerShell (Windows) or default shell."""
     system = platform.system().lower()
@@ -215,7 +325,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0 or length > 100_000:
+        if length == 0:
+            return {}
+        if length < 0 or length > 100_000:
             raise ValueError("Invalid request body size.")
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
@@ -235,6 +347,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         os.getenv("ELEVENLABS_API_KEY", "").strip()
                         not in ("", "MY_ELEVENLABS_API_KEY")
                     ),
+                    "allowShell": ALLOW_SHELL,
+                    "capabilities": [
+                        "open-url",
+                        "open-app",
+                        "system-info",
+                        "list-files",
+                        *(["execute"] if ALLOW_SHELL else []),
+                        "speak",
+                    ],
                 },
             )
             return
@@ -242,25 +363,42 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if not self._check_auth():
-            self._send_json(401, {"error": "Unauthorized. Supply the session Bearer token printed by auctoritas_agent.py."})
+            self._send_json(401, {"error": "Unauthorized. Supply the session Bearer token."})
             return
 
         try:
             data = self._read_json()
             if self.path == "/open-url":
-                result = safe_open_url(str(data.get("url", "")))
-                self._send_json(200, result)
+                self._send_json(200, safe_open_url(str(data.get("url", ""))))
+                return
+
+            if self.path == "/open-app":
+                self._send_json(200, safe_open_app(str(data.get("app", ""))))
+                return
+
+            if self.path == "/system-info":
+                self._send_json(200, get_system_info())
+                return
+
+            if self.path == "/list-files":
+                subpath = str(data.get("path", "Desktop") or "Desktop")
+                self._send_json(200, list_home_files(subpath))
                 return
 
             if self.path == "/execute":
+                if not ALLOW_SHELL:
+                    self._send_json(
+                        403,
+                        {"ok": False, "error": "Shell execution is disabled by CLI policy. Run: npm run pc"},
+                    )
+                    return
                 cmd = str(data.get("command", "")).strip()
                 if not cmd:
                     self._send_json(400, {"error": "Command is required."})
                     return
                 timeout = int(data.get("timeoutSeconds", 180))
                 print(f"[auctoritas] Executing: {cmd}")
-                result = run_desktop_command(cmd, timeout_seconds=timeout)
-                self._send_json(200, result)
+                self._send_json(200, run_desktop_command(cmd, timeout_seconds=timeout))
                 return
 
             if self.path == "/speak":
@@ -307,7 +445,7 @@ def listen_for_claps_loop() -> None:
                 clap_count = 0
                 print("[auctoritas] Double clap detected — waking up.")
                 try:
-                    audio = speak_with_elevenlabs("Hmm... yes? I'm right here. What do you need?")
+                    audio = speak_with_elevenlabs("Yeah—I'm here! What do you need?")
                     threading.Thread(target=play_audio_bytes, args=(audio,), daemon=True).start()
                 except Exception as exc:
                     print(f"[auctoritas] Voice playback error: {exc}")
@@ -339,8 +477,11 @@ def main() -> None:
     print("auctoritas desktop companion is ready.")
     print(f"Bridge URL   : http://{DEFAULT_BRIDGE_HOST}:{args.port}")
     print(f"Voice ID     : {get_elevenlabs_voice_id()}")
-    print(f"Pairing Token: {SESSION_TOKEN}")
-    print("Paste the Pairing Token inside the Desktop drawer of the auctoritas UI to allow PC tasks.")
+    if not os.getenv("AUCTORITAS_BRIDGE_TOKEN"):
+        print(f"Pairing Token: {SESSION_TOKEN}")
+        print("Paste the Pairing Token inside the Desktop drawer of the UI.")
+    else:
+        print("Auto-paired with local auctoritas CLI session.")
     print("")
 
     if args.listen:

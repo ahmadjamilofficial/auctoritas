@@ -8,10 +8,53 @@ import { SYSTEM_INSTRUCTION, extractTags } from './src/data/models.ts';
 import type { ChatTurn, ProviderId } from './src/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
+const DEFAULT_MODEL_ID = (process.env.DEFAULT_MODEL || '').trim() || 'openai/gpt-oss-120b';
 // Energetic, crisp ElevenLabs premade voice (Liam) — works on free & paid tiers
 const DEFAULT_ELEVENLABS_VOICE_ID = 'TX3LPaxmHKxFdv7VOQHJ';
 const FALLBACK_VOICE_IDS = ['IKne3meq5aSn9XLyUdCD', 'JBFqnCBsd6RMkjVDRZzb'];
 const REMOVED_VOICE_ID = 'mzgws3Unv9H6dssSENOX';
+
+const VALID_PROVIDERS = new Set<ProviderId>([
+  'default',
+  'ollama',
+  'lmstudio',
+  'gemini',
+  'openrouter',
+  'openai',
+  'anthropic',
+]);
+
+function getActiveProvider(): ProviderId {
+  const raw = (process.env.DEFAULT_PROVIDER || 'default').trim().toLowerCase() as ProviderId;
+  return VALID_PROVIDERS.has(raw) ? raw : 'default';
+}
+
+function getActiveModel(): string {
+  const configured = (process.env.DEFAULT_MODEL || '').trim();
+  if (configured) return configured;
+  return DEFAULT_MODEL_ID;
+}
+
+function isShellAllowed(): boolean {
+  const raw = (process.env.AUCTORITAS_ALLOW_SHELL || '1').trim().toLowerCase();
+  return !['0', 'false', 'no', 'off'].includes(raw);
+}
+
+function validateLoopbackBaseUrl(raw: string, fallback: string): string {
+  const candidate = (raw || fallback).trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(candidate);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return candidate;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 const DESKTOP_DIR = path.resolve(process.cwd(), 'desktop');
 const ALLOWED_DESKTOP_FILES = new Map<string, string>([
@@ -25,6 +68,86 @@ function readEnvKey(name: string, placeholder: string): string {
   const val = (process.env[name] || '').trim();
   if (!val || val === placeholder) return '';
   return val;
+}
+
+function getAutoPairedBridgeConfig(): { url: string; token: string } | null {
+  const token = (process.env.AUCTORITAS_BRIDGE_TOKEN || '').trim();
+  if (!token) return null;
+  const fallbackPort = (process.env.AUCTORITAS_BRIDGE_PORT || '8765').trim();
+  const rawUrl = (process.env.AUCTORITAS_BRIDGE_URL || `http://127.0.0.1:${fallbackPort}`)
+    .trim()
+    .replace(/\/+$/, '');
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return { url: rawUrl, token };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function probePcBridge(): Promise<{
+  available: boolean;
+  platform?: string;
+  capabilities?: string[];
+}> {
+  const bridge = getAutoPairedBridgeConfig();
+  if (!bridge) return { available: false };
+  try {
+    const res = await withTimeout(fetch(`${bridge.url}/health`), 900);
+    if (!res.ok) return { available: false };
+    const data = (await res.json()) as {
+      agent?: string;
+      platform?: string;
+      capabilities?: string[];
+    };
+    if (data.agent !== 'auctoritas-desktop') return { available: false };
+    return {
+      available: true,
+      platform: data.platform,
+      capabilities: Array.isArray(data.capabilities) ? data.capabilities : [],
+    };
+  } catch {
+    return { available: false };
+  }
+}
+
+async function proxyToPcBridge(
+  bridgePath: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 185000
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const bridge = getAutoPairedBridgeConfig();
+  if (!bridge) {
+    return {
+      status: 503,
+      data: {
+        ok: false,
+        error: 'Local PC bridge is not auto-paired. Launch via npm run auctoritas or connect manually in Desktop.',
+      },
+    };
+  }
+  const res = await withTimeout(
+    fetch(`${bridge.url}${bridgePath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridge.token}`,
+      },
+      body: JSON.stringify(payload),
+    }),
+    timeoutMs
+  );
+  const data = (await res.json().catch(() => ({ ok: false, error: 'Invalid bridge response.' }))) as Record<
+    string,
+    unknown
+  >;
+  return { status: res.status, data };
 }
 
 function getElevenLabsApiKey(): string {
@@ -114,7 +237,7 @@ async function callOpenAICompatible(opts: {
       body: JSON.stringify({
         model: opts.model,
         messages,
-        max_tokens: 450,
+        max_tokens: 650,
       }),
     }),
     20000
@@ -129,6 +252,112 @@ async function callOpenAICompatible(opts: {
     choices?: Array<{ message?: { content?: string } }>;
   };
   return String(data.choices?.[0]?.message?.content || '');
+}
+
+async function callGemini(opts: {
+  model: string;
+  systemText: string;
+  history: ChatTurn[];
+  message: string;
+  imageMime?: string;
+  imageBase64?: string;
+}): Promise<{ rawText: string; sources: Array<{ url: string; title?: string }> }> {
+  const validGeminiModels = new Set([
+    'gemini-3.5-flash-lite',
+    'gemini-helium',
+    'gemini-4-hydrogen',
+  ]);
+  const geminiModel = validGeminiModels.has(opts.model)
+    ? opts.model
+    : 'gemini-3.5-flash-lite';
+
+  const contentBlocks: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; mime_type: string; data: string }
+  > = [];
+
+  if (opts.imageMime && opts.imageBase64) {
+    contentBlocks.push({
+      type: 'image',
+      mime_type: opts.imageMime,
+      data: opts.imageBase64,
+    });
+  }
+
+  const historySection =
+    opts.history.length > 0
+      ? `Recent:\n${opts.history
+          .map((t) => `${t.role === 'user' ? 'U' : 'A'}: ${t.text.slice(0, 400)}`)
+          .join('\n')}\n\n`
+      : '';
+
+  contentBlocks.push({
+    type: 'text',
+    text: `${historySection}${opts.message}`,
+  });
+
+  const ai = getGeminiClient();
+  let interaction;
+
+  if (shouldUseWebSearch(opts.message)) {
+    try {
+      interaction = await withTimeout(
+        ai.interactions.create({
+          model: geminiModel,
+          input: contentBlocks,
+          system_instruction: opts.systemText,
+          tools: [{ type: 'google_search' }],
+          generation_config: {
+            thinking_level: geminiModel === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
+          },
+          store: false,
+        }),
+        4200
+      );
+    } catch {
+      // Fast fallback when search quota/latency blocks response
+    }
+  }
+
+  if (!interaction) {
+    interaction = await withTimeout(
+      ai.interactions.create({
+        model: geminiModel,
+        input: contentBlocks,
+        system_instruction: opts.systemText,
+        generation_config: {
+          thinking_level: geminiModel === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
+        },
+        store: false,
+      }),
+      18000
+    );
+  }
+
+  const rawText = interaction.output_text ?? '';
+  const sources: Array<{ url: string; title?: string }> = [];
+  const seenUrls = new Set<string>();
+  for (const step of interaction.steps ?? []) {
+    if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text') {
+          for (const ann of block.annotations ?? []) {
+            if (
+              ann.type === 'url_citation' &&
+              ann.url &&
+              /^https?:\/\//i.test(ann.url) &&
+              !seenUrls.has(ann.url)
+            ) {
+              seenUrls.add(ann.url);
+              sources.push({ url: ann.url, title: ann.title });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { rawText, sources };
 }
 
 async function callAnthropic(opts: {
@@ -200,26 +429,38 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '8mb' }));
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const bridge = await probePcBridge();
+    const defaultKeySet = Boolean(readEnvKey('GROQ_API_KEY', 'MY_GROQ_API_KEY'));
+    const geminiKeySet = Boolean(readEnvKey('GEMINI_API_KEY', 'MY_GEMINI_API_KEY'));
     res.json({
       ok: true,
       name: 'auctoritas',
       voiceId: getElevenLabsVoiceId(),
       voiceLabel: 'Liam (Energetic)',
+      activeProvider: getActiveProvider(),
+      activeModel: getActiveModel(),
+      defaultModel: DEFAULT_MODEL_ID,
       elevenlabsConfigured: Boolean(getElevenLabsApiKey()),
-      geminiConfigured: Boolean(readEnvKey('GEMINI_API_KEY', 'MY_GEMINI_API_KEY')),
+      defaultEngineConfigured: defaultKeySet || geminiKeySet,
+      geminiConfigured: geminiKeySet,
+      pcBridgeAvailable: bridge.available,
+      allowShell: isShellAllowed(),
     });
   });
 
   app.get('/api/providers', (_req: Request, res: Response) => {
+    const defaultConfigured = Boolean(
+      readEnvKey('GROQ_API_KEY', 'MY_GROQ_API_KEY') ||
+        readEnvKey('GEMINI_API_KEY', 'MY_GEMINI_API_KEY')
+    );
     res.json({
       providers: [
         {
-          id: 'gemini',
-          label: 'Gemini',
+          id: 'default',
+          label: 'Default',
           kind: 'cloud',
-          envVar: 'GEMINI_API_KEY',
-          configured: Boolean(readEnvKey('GEMINI_API_KEY', 'MY_GEMINI_API_KEY')),
+          configured: defaultConfigured,
         },
         {
           id: 'ollama',
@@ -232,6 +473,13 @@ async function startServer() {
           label: 'LM Studio',
           kind: 'local',
           configured: true,
+        },
+        {
+          id: 'gemini',
+          label: 'Gemini',
+          kind: 'cloud',
+          envVar: 'GEMINI_API_KEY',
+          configured: Boolean(readEnvKey('GEMINI_API_KEY', 'MY_GEMINI_API_KEY')),
         },
         {
           id: 'openrouter',
@@ -248,13 +496,6 @@ async function startServer() {
           configured: Boolean(readEnvKey('OPENAI_API_KEY', 'MY_OPENAI_API_KEY')),
         },
         {
-          id: 'groq',
-          label: 'Groq',
-          kind: 'cloud',
-          envVar: 'GROQ_API_KEY',
-          configured: Boolean(readEnvKey('GROQ_API_KEY', 'MY_GROQ_API_KEY')),
-        },
-        {
           id: 'anthropic',
           label: 'Claude',
           kind: 'cloud',
@@ -263,6 +504,85 @@ async function startServer() {
         },
       ],
     });
+  });
+
+  app.get('/api/pc/status', async (_req: Request, res: Response) => {
+    const status = await probePcBridge();
+    res.json(status);
+  });
+
+  app.post('/api/pc/open-url', async (req: Request, res: Response) => {
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!/^https?:\/\//i.test(url)) {
+        res.status(400).json({ ok: false, error: 'Only http:// or https:// URLs are allowed.' });
+        return;
+      }
+      const { status, data } = await proxyToPcBridge('/open-url', { url }, 10000);
+      res.status(status).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Could not reach local PC bridge.' });
+    }
+  });
+
+  app.post('/api/pc/open-app', async (req: Request, res: Response) => {
+    try {
+      const appName = typeof req.body?.app === 'string' ? req.body.app.trim().toLowerCase() : '';
+      if (!appName) {
+        res.status(400).json({ ok: false, error: 'App name is required.' });
+        return;
+      }
+      const { status, data } = await proxyToPcBridge('/open-app', { app: appName }, 10000);
+      res.status(status).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Could not reach local PC bridge.' });
+    }
+  });
+
+  app.post('/api/pc/system-info', async (_req: Request, res: Response) => {
+    try {
+      const { status, data } = await proxyToPcBridge('/system-info', {}, 10000);
+      res.status(status).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Could not reach local PC bridge.' });
+    }
+  });
+
+  app.post('/api/pc/list-files', async (req: Request, res: Response) => {
+    try {
+      const targetPath = typeof req.body?.path === 'string' ? req.body.path.trim() : 'Desktop';
+      const { status, data } = await proxyToPcBridge('/list-files', { path: targetPath || 'Desktop' }, 10000);
+      res.status(status).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Could not reach local PC bridge.' });
+    }
+  });
+
+  app.post('/api/pc/execute', async (req: Request, res: Response) => {
+    try {
+      if (!isShellAllowed()) {
+        res.status(403).json({
+          ok: false,
+          error: 'Shell execution is disabled by CLI policy. Run: npm run pc',
+        });
+        return;
+      }
+      const command = typeof req.body?.command === 'string' ? req.body.command.trim() : '';
+      if (!command) {
+        res.status(400).json({ ok: false, error: 'Command is required.' });
+        return;
+      }
+      const timeoutSeconds =
+        typeof req.body?.timeoutSeconds === 'number' ? req.body.timeoutSeconds : 180;
+      const { status, data } = await proxyToPcBridge(
+        '/execute',
+        { command, timeoutSeconds },
+        Math.max(10000, Math.min(600000, timeoutSeconds * 1000 + 5000))
+      );
+      res.status(status).json(data);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Could not reach local PC bridge.' });
+    }
   });
 
   app.post('/api/assistant', async (req: Request, res: Response) => {
@@ -282,17 +602,16 @@ async function startServer() {
         return;
       }
 
-      const provider: ProviderId =
-        body.provider === 'openai' ||
-        body.provider === 'openrouter' ||
-        body.provider === 'groq' ||
-        body.provider === 'anthropic' ||
-        body.provider === 'gemini'
-          ? body.provider
-          : 'gemini';
+      const requestedProvider =
+        typeof body.provider === 'string' && VALID_PROVIDERS.has(body.provider as ProviderId)
+          ? (body.provider as ProviderId)
+          : getActiveProvider();
+      const provider: ProviderId = requestedProvider;
 
       const requestedModel =
-        typeof body.model === 'string' ? body.model.trim().slice(0, 120) : '';
+        typeof body.model === 'string' && body.model.trim()
+          ? body.model.trim().slice(0, 120)
+          : getActiveModel();
 
       let imageMime: string | undefined;
       let imageBase64: string | undefined;
@@ -333,9 +652,54 @@ async function startServer() {
       const systemWithMemory = `${SYSTEM_INSTRUCTION}${memorySection}`;
 
       let rawText = '';
-      const sources: Array<{ url: string; title?: string }> = [];
+      let sources: Array<{ url: string; title?: string }> = [];
 
-      if (provider === 'openai') {
+      if (provider === 'ollama') {
+        const baseUrl = validateLoopbackBaseUrl(
+          process.env.OLLAMA_BASE_URL || '',
+          'http://127.0.0.1:11434'
+        );
+        const messages: Array<Record<string, unknown>> = [
+          { role: 'system', content: systemWithMemory },
+          ...safeHistory.map((t) => ({ role: t.role, content: t.text.slice(0, 800) })),
+        ];
+        if (imageBase64) {
+          messages.push({ role: 'user', content: message, images: [imageBase64] });
+        } else {
+          messages.push({ role: 'user', content: message });
+        }
+        const ollamaRes = await withTimeout(
+          fetch(`${baseUrl}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: requestedModel || 'llama3.2',
+              messages,
+              stream: false,
+            }),
+          }),
+          30000
+        );
+        if (!ollamaRes.ok) {
+          throw new Error(`Ollama HTTP ${ollamaRes.status}`);
+        }
+        const data = (await ollamaRes.json()) as { message?: { content?: string } };
+        rawText = String(data.message?.content || '');
+      } else if (provider === 'lmstudio') {
+        const baseUrl = validateLoopbackBaseUrl(
+          process.env.LMSTUDIO_BASE_URL || '',
+          'http://127.0.0.1:1234'
+        );
+        rawText = await callOpenAICompatible({
+          url: `${baseUrl}/v1/chat/completions`,
+          apiKey: 'local',
+          model: requestedModel || 'local-model',
+          systemText: systemWithMemory,
+          history: safeHistory,
+          message,
+          imageDataUrl: cleanImageDataUrl,
+        });
+      } else if (provider === 'openai') {
         const apiKey = readEnvKey('OPENAI_API_KEY', 'MY_OPENAI_API_KEY');
         if (!apiKey) {
           res.status(400).json({ error: 'OPENAI_API_KEY is not set in .env / Secrets.' });
@@ -366,20 +730,6 @@ async function startServer() {
           imageDataUrl: cleanImageDataUrl,
           extraHeaders: { 'X-Title': 'auctoritas' },
         });
-      } else if (provider === 'groq') {
-        const apiKey = readEnvKey('GROQ_API_KEY', 'MY_GROQ_API_KEY');
-        if (!apiKey) {
-          res.status(400).json({ error: 'GROQ_API_KEY is not set in .env / Secrets.' });
-          return;
-        }
-        rawText = await callOpenAICompatible({
-          url: 'https://api.groq.com/openai/v1/chat/completions',
-          apiKey,
-          model: requestedModel || 'llama-3.3-70b-versatile',
-          systemText: systemWithMemory,
-          history: safeHistory,
-          message,
-        });
       } else if (provider === 'anthropic') {
         const apiKey = readEnvKey('ANTHROPIC_API_KEY', 'MY_ANTHROPIC_API_KEY');
         if (!apiKey) {
@@ -395,100 +745,48 @@ async function startServer() {
           imageMime,
           imageBase64,
         });
-      } else {
-        const validGeminiModels = new Set([
-          'gemini-3.5-flash-lite',
-          'gemini-helium',
-          'gemini-4-hydrogen',
-        ]);
-        const geminiModel = validGeminiModels.has(requestedModel)
-          ? requestedModel
-          : 'gemini-3.5-flash-lite';
-
-        const contentBlocks: Array<
-          | { type: 'text'; text: string }
-          | { type: 'image'; mime_type: string; data: string }
-        > = [];
-
-        if (imageMime && imageBase64) {
-          contentBlocks.push({
-            type: 'image',
-            mime_type: imageMime,
-            data: imageBase64,
-          });
-        }
-
-        const historySection =
-          safeHistory.length > 0
-            ? `Recent:\n${safeHistory
-                .map((t) => `${t.role === 'user' ? 'U' : 'A'}: ${t.text.slice(0, 400)}`)
-                .join('\n')}\n\n`
-            : '';
-
-        contentBlocks.push({
-          type: 'text',
-          text: `${historySection}${message}`,
+      } else if (provider === 'gemini') {
+        const result = await callGemini({
+          model: requestedModel || 'gemini-3.5-flash-lite',
+          systemText: systemWithMemory,
+          history: safeHistory,
+          message,
+          imageMime,
+          imageBase64,
         });
+        rawText = result.rawText;
+        sources = result.sources;
+      } else {
+        // Default provider: openai/gpt-oss-120b via server-side fast inference endpoint.
+        // Uses Gemini seamlessly when a camera frame is attached or when only the preview key is present.
+        const defaultApiKey = readEnvKey('GROQ_API_KEY', 'MY_GROQ_API_KEY');
+        const geminiFallbackAvailable = Boolean(readEnvKey('GEMINI_API_KEY', 'MY_GEMINI_API_KEY'));
 
-        const ai = getGeminiClient();
-        let interaction;
-
-        if (shouldUseWebSearch(message)) {
-          try {
-            interaction = await withTimeout(
-              ai.interactions.create({
-                model: geminiModel,
-                input: contentBlocks,
-                system_instruction: systemWithMemory,
-                tools: [{ type: 'google_search' }],
-                generation_config: {
-                  thinking_level: geminiModel === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
-                },
-                store: false,
-              }),
-              4200
-            );
-          } catch {
-            // Fast fallback when search quota/latency blocks response
-          }
-        }
-
-        if (!interaction) {
-          interaction = await withTimeout(
-            ai.interactions.create({
-              model: geminiModel,
-              input: contentBlocks,
-              system_instruction: systemWithMemory,
-              generation_config: {
-                thinking_level: geminiModel === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
-              },
-              store: false,
-            }),
-            18000
-          );
-        }
-
-        rawText = interaction.output_text ?? '';
-
-        const seenUrls = new Set<string>();
-        for (const step of interaction.steps ?? []) {
-          if (step.type === 'model_output') {
-            for (const block of step.content ?? []) {
-              if (block.type === 'text') {
-                for (const ann of block.annotations ?? []) {
-                  if (
-                    ann.type === 'url_citation' &&
-                    ann.url &&
-                    /^https?:\/\//i.test(ann.url) &&
-                    !seenUrls.has(ann.url)
-                  ) {
-                    seenUrls.add(ann.url);
-                    sources.push({ url: ann.url, title: ann.title });
-                  }
-                }
-              }
-            }
-          }
+        if (defaultApiKey && !(imageMime && imageBase64 && geminiFallbackAvailable)) {
+          rawText = await callOpenAICompatible({
+            url: 'https://api.groq.com/openai/v1/chat/completions',
+            apiKey: defaultApiKey,
+            model: requestedModel || DEFAULT_MODEL_ID,
+            systemText: systemWithMemory,
+            history: safeHistory,
+            message,
+          });
+        } else if (geminiFallbackAvailable) {
+          const result = await callGemini({
+            model: 'gemini-3.5-flash-lite',
+            systemText: systemWithMemory,
+            history: safeHistory,
+            message,
+            imageMime,
+            imageBase64,
+          });
+          rawText = result.rawText;
+          sources = result.sources;
+        } else {
+          res.status(400).json({
+            error: 'Default engine is not configured. Run npm run setup or configure your server secret.',
+          });
+          return;
         }
       }
 

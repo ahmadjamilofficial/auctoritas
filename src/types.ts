@@ -6,12 +6,12 @@ export type AssistantState =
   | 'speaking';
 
 export type ProviderId =
-  | 'gemini'
+  | 'default'
   | 'ollama'
   | 'lmstudio'
+  | 'gemini'
   | 'openrouter'
   | 'openai'
-  | 'groq'
   | 'anthropic';
 
 export interface ModelConfig {
@@ -32,6 +32,9 @@ export interface ActionStep {
   label: string;
   command?: string;
   url?: string;
+  app?: string;
+  action?: 'system_info' | 'list_files';
+  path?: string;
   commentary: string;
 }
 
@@ -64,6 +67,12 @@ export interface HealthStatus {
   name: string;
   voiceId: string;
   voiceLabel?: string;
+  activeProvider?: ProviderId;
+  activeModel?: string;
+  defaultModel?: string;
   elevenlabsConfigured: boolean;
+  defaultEngineConfigured: boolean;
   geminiConfigured: boolean;
+  pcBridgeAvailable?: boolean;
+  allowShell?: boolean;
 }

@@ -1,36 +1,46 @@
-# auctoritas — Desktop Companion Setup
+# auctoritas — Desktop Companion
 
-Run this on your PC so **auctoritas** wakes up the moment you open your computer and clap.
+Repository: [github.com/ahmadjamilofficial/auctoritas](https://github.com/ahmadjamilofficial/auctoritas)
 
-## 1. Install dependencies
+The Python companion (`auctoritas_agent.py`) runs on `127.0.0.1` to execute local PC actions safely and listen for standalone claps. Everything is configured and launched from the root CLI.
+
+## Recommended Setup (via CLI)
+
+From the repository root:
+
+```bash
+npm run setup      # Configures model, voice ID, PC access, .venv & auto-start
+npm run auctoritas # Launches web UI + auto-paired Python companion
+npm run pc         # Reconfigure bridge enabled/port/shell permissions anytime
+npm run pc -- status
+npm run pc -- sysinfo
+npm run pc -- open vscode
+npm run pc -- files Desktop
+```
+
+## Standalone Manual Launch
 
 ```bash
 pip install -r requirements.txt
+python auctoritas_agent.py --listen --port 8765
 ```
 
-## 2. Configure `.env`
+Set `AUCTORITAS_ALLOW_SHELL=0` to disable `/execute` while keeping app launching, URL tabs, system info, and home-directory file listing active.
 
-Create a `.env` file in this folder:
+## Bridge Endpoints (`127.0.0.1:<port>`)
 
-```env
-ELEVENLABS_API_KEY=your_elevenlabs_key_here
-ELEVENLABS_VOICE_ID=TX3LPaxmHKxFdv7VOQHJ
-```
+- `GET  /health` — Bridge status, `allowShell`, and active capabilities
+- `POST /open-url` — Open validated `http://` or `https://` URLs
+- `POST /open-app` — Launch allowlisted desktop apps (argv-only, no shell string concatenation)
+- `POST /system-info` — Return OS, CPU, disk, and Python overview
+- `POST /list-files` — List folders/files confined inside `Path.home().resolve()`
+- `POST /execute` — Run user-confirmed PowerShell/bash commands (honors `AUCTORITAS_ALLOW_SHELL`)
+- `POST /speak` — Play speech locally via ElevenLabs (`ELEVENLABS_API_KEY` from `desktop/.env`)
 
-`auctoritas_agent.py` uses **Liam** (`TX3LPaxmHKxFdv7VOQHJ`) at fast energetic speed (`1.16x`) and reads your key strictly via `get_elevenlabs_api_key()`.
-
-## 3. Auto-start on Windows boot (open PC → clap → talk)
+## Windows Auto-Start
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_autostart.ps1
 ```
 
-This adds `auctoritas_agent.py --listen` to your Windows Startup folder so it launches automatically when you sign in.
-
-## 4. Run manually
-
-```bash
-python auctoritas_agent.py --listen
-```
-
-Copy the **Pairing Token** printed in the terminal and paste it in the **Desktop** drawer of the UI to run PowerShell/bash commands and open tabs.
+Creates `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\auctoritas.lnk` launching `auctoritas_agent.py --listen`.
