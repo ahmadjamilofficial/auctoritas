@@ -182,6 +182,9 @@ export default function App() {
   const memoriesRef = useRef<string[]>(memories);
   const healthRef = useRef<HealthStatus | null>(health);
   const startVoiceListenRef = useRef<() => void>(() => undefined);
+  const runStepRef = useRef<(idx: number, step: ActionStep) => Promise<boolean>>(
+    async () => false
+  );
 
   useEffect(() => {
     stateRef.current = state;
@@ -416,12 +419,44 @@ export default function App() {
     [ensureAudioContext, playAudioBuffer, speakWithFallbackBrowserVoice, stopSpeaking]
   );
 
-  const captureWebcamFrame = useCallback((): string | null => {
+  const captureWebcamFrame = useCallback(async (): Promise<string | null> => {
     const video = videoRef.current;
-    if (!cameraEnabledRef.current || !video || video.readyState < 2) {
+    if (!cameraEnabledRef.current || !video) {
       return null;
     }
-    const maxW = 640;
+
+    // Ensure the stream is bound and a decoded video frame is ready (avoids blank/null captures).
+    if (!video.srcObject && cameraStreamRef.current) {
+      video.srcObject = cameraStreamRef.current;
+      try {
+        await video.play();
+      } catch {
+        // Autoplay may already be active
+      }
+    }
+
+    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          video.removeEventListener('loadeddata', finish);
+          video.removeEventListener('canplay', finish);
+          window.clearTimeout(timer);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, 1500);
+        video.addEventListener('loadeddata', finish, { once: true });
+        video.addEventListener('canplay', finish, { once: true });
+      });
+    }
+
+    if (video.videoWidth === 0 || video.videoHeight === 0) {
+      return null;
+    }
+
+    const maxW = 768;
     const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
@@ -429,7 +464,10 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.8);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    return dataUrl.startsWith('data:image/jpeg;base64,') && dataUrl.length > 100
+      ? dataUrl
+      : null;
   }, []);
 
   const submitPrompt = useCallback(
@@ -455,7 +493,7 @@ export default function App() {
       setState('thinking');
       setSubtitle('...');
 
-      const imageDataUrl = captureWebcamFrame() ?? undefined;
+      const imageDataUrl = (await captureWebcamFrame()) ?? undefined;
 
       try {
         // Model provider, model ID, and keys are strictly driven by the CLI config on the server.
@@ -500,8 +538,30 @@ export default function App() {
         }
 
         if (data.actionPlan) {
-          setActionPlan(data.actionPlan);
+          const plan = data.actionPlan;
+          setActionPlan(plan);
           setStepResults({});
+          setPilotOpen(true);
+
+          // Automatically execute safe non-shell desktop actions when the local PC companion is paired.
+          if (healthRef.current?.pcBridgeAvailable) {
+            void (async () => {
+              for (let i = 0; i < plan.steps.length; i++) {
+                const step = plan.steps[i];
+                const isSafeAuto =
+                  !step.command &&
+                  Boolean(
+                    step.app ||
+                      step.url ||
+                      step.action === 'system_info' ||
+                      step.action === 'list_files'
+                  );
+                if (!isSafeAuto) break;
+                const ok = await runStepRef.current(i, step);
+                if (!ok) break;
+              }
+            })();
+          }
         }
         if (Array.isArray(data.sources) && data.sources.length > 0) {
           setSources(data.sources);
@@ -710,6 +770,24 @@ export default function App() {
     }
   }, [startClapListener]);
 
+  useEffect(() => {
+    if (!cameraEnabled) return;
+    const video = videoRef.current;
+    const stream = cameraStreamRef.current;
+    if (!video || !stream) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    const tryPlay = () => {
+      void video.play().catch(() => undefined);
+    };
+    tryPlay();
+    video.addEventListener('loadedmetadata', tryPlay);
+    return () => {
+      video.removeEventListener('loadedmetadata', tryPlay);
+    };
+  }, [cameraEnabled]);
+
   const toggleCamera = useCallback(async () => {
     if (cameraEnabledRef.current) {
       cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -721,20 +799,40 @@ export default function App() {
       return;
     }
 
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setSubtitle('Camera is unavailable in this browser or context.');
+      return;
+    }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+      } catch (firstErr) {
+        // Retry with generic constraints for desktop webcams that reject facingMode/resolution.
+        const name = firstErr instanceof Error ? firstErr.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          throw firstErr;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
       cameraStreamRef.current = stream;
       setCameraEnabled(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play();
-        }
-      }, 40);
-    } catch {
+      setSubtitle('Camera ready—show me something and ask.');
+    } catch (err) {
+      cameraStreamRef.current = null;
       setCameraEnabled(false);
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setSubtitle('Camera permission blocked. Allow camera access in your browser and retry.');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setSubtitle('No camera detected on this device.');
+      } else {
+        setSubtitle('Could not start camera. Check browser permissions or close other apps using it.');
+      }
     }
   }, []);
 
@@ -873,7 +971,7 @@ export default function App() {
         ...prev,
         [idx]: {
           ok: false,
-          output: 'Start via npm run auctoritas (or configure with npm run pc) for local PC control.',
+          output: 'Run npm run auctoritas locally so auctoritas can access your Desktop directly.',
         },
       }));
       return false;
@@ -881,6 +979,8 @@ export default function App() {
       setRunningStepIdx(null);
     }
   }
+
+  runStepRef.current = runStepOnDesktop;
 
   async function runAllStepsOnDesktop() {
     if (!actionPlan || runningAllSteps) return;
@@ -912,7 +1012,7 @@ export default function App() {
           ? 'thinking'
           : state === 'speaking'
             ? 'speaking'
-            : `${health?.activeModel || health?.defaultModel || 'openai/gpt-oss-120b'} · ready`;
+            : 'ready';
 
   return (
     <div className="relative flex min-h-screen flex-col bg-white text-neutral-900">
@@ -960,9 +1060,10 @@ export default function App() {
           <div className="fixed bottom-28 right-6 z-20 w-44 overflow-hidden rounded-2xl border border-orange-200 bg-white shadow-sm sm:w-52">
             <video
               ref={videoRef}
+              autoPlay
               muted
               playsInline
-              className="aspect-[4/3] w-full object-cover"
+              className="aspect-[4/3] w-full scale-x-[-1] object-cover"
             />
             <button
               type="button"

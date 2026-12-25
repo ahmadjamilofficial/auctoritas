@@ -32,9 +32,31 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
-from dotenv import load_dotenv
+def _load_env_file(env_path: Path) -> None:
+    """Load simple KEY=VALUE entries from .env without requiring python-dotenv."""
+    if not env_path.exists():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        pass
 
-load_dotenv()
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    _load_env_file(Path(__file__).resolve().parent / ".env")
+    _load_env_file(Path(__file__).resolve().parent.parent / ".env")
 
 DEFAULT_VOICE_ID = "TX3LPaxmHKxFdv7VOQHJ"  # Liam — energetic premade voice
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
@@ -53,12 +75,15 @@ WINDOWS_APPS: dict[str, list[str]] = {
     "calculator": ["calc.exe"],
     "calc": ["calc.exe"],
     "explorer": ["explorer.exe"],
+    "taskmanager": ["taskmgr.exe"],
+    "paint": ["mspaint.exe"],
     "terminal": ["cmd", "/c", "start", "wt.exe"],
     "powershell": ["cmd", "/c", "start", "powershell.exe"],
     "cmd": ["cmd", "/c", "start", "cmd.exe"],
     "settings": ["cmd", "/c", "start", "ms-settings:"],
     "spotify": ["cmd", "/c", "start", "spotify:"],
     "discord": ["cmd", "/c", "start", "discord:"],
+    "slack": ["cmd", "/c", "start", "slack:"],
 }
 
 MACOS_APPS: dict[str, list[str]] = {
@@ -72,6 +97,7 @@ MACOS_APPS: dict[str, list[str]] = {
     "settings": ["open", "-a", "System Settings"],
     "spotify": ["open", "-a", "Spotify"],
     "discord": ["open", "-a", "Discord"],
+    "slack": ["open", "-a", "Slack"],
     "finder": ["open", str(Path.home())],
     "explorer": ["open", str(Path.home())],
 }
@@ -86,6 +112,22 @@ LINUX_APPS: dict[str, list[str]] = {
     "explorer": ["xdg-open", str(Path.home())],
     "spotify": ["spotify"],
     "discord": ["discord"],
+    "slack": ["slack"],
+}
+
+APP_ALIASES: dict[str, str] = {
+    "googlechrome": "chrome",
+    "microsoftedge": "edge",
+    "msedge": "edge",
+    "visualstudiocode": "vscode",
+    "fileexplorer": "explorer",
+    "files": "explorer",
+    "thispc": "explorer",
+    "windowsterminal": "terminal",
+    "commandprompt": "cmd",
+    "systemsettings": "settings",
+    "taskmgr": "taskmanager",
+    "mspaint": "paint",
 }
 
 
@@ -184,9 +226,57 @@ def safe_open_url(url: str) -> dict[str, Any]:
     return {"ok": bool(opened), "url": url.strip()}
 
 
+def _normalize_app_key(app_name: str) -> str:
+    cleaned = "".join(ch for ch in app_name.strip().lower() if ch.isalnum())
+    return APP_ALIASES.get(cleaned, cleaned)
+
+
+def _resolve_safe_folder(subpath: str) -> Path:
+    """Resolve a folder strictly inside the user's home directory, supporting OneDrive defaults."""
+    home = Path.home().resolve()
+    raw = (subpath or "Desktop").strip().lstrip("/\\")
+    lower = raw.lower()
+    if lower in ("", ".", "home", "~"):
+        return home
+
+    special_map = {
+        "desktop": "Desktop",
+        "documents": "Documents",
+        "docs": "Documents",
+        "downloads": "Downloads",
+        "pictures": "Pictures",
+        "music": "Music",
+        "videos": "Videos",
+    }
+
+    candidates: list[Path] = []
+    if lower in special_map:
+        folder_name = special_map[lower]
+        candidates.append(home / folder_name)
+        onedrive_env = os.getenv("OneDrive") or os.getenv("OneDriveConsumer") or os.getenv("OneDriveCommercial")
+        if onedrive_env:
+            candidates.append(Path(onedrive_env) / folder_name)
+        candidates.append(home / "OneDrive" / folder_name)
+    else:
+        candidates.append(home / raw)
+
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved != home and home not in resolved.parents:
+            continue
+        if resolved.exists() and resolved.is_dir():
+            return resolved
+
+    # Validate traversal strictly before reporting not found
+    fallback = (home / raw).resolve()
+    if fallback != home and home not in fallback.parents:
+        raise ValueError("Path must stay inside your home directory.")
+    raise ValueError(f"Folder not found: {raw}")
+
+
 def safe_open_app(app_name: str) -> dict[str, Any]:
     """Launch an allowlisted desktop application without shell injection."""
-    key = app_name.strip().lower()
+    key = _normalize_app_key(app_name)
     system = platform.system().lower()
     if system == "windows":
         cmd = WINDOWS_APPS.get(key)
@@ -209,6 +299,11 @@ def get_system_info() -> dict[str, Any]:
     """Return concise local machine info."""
     home = Path.home()
     disk = shutil.disk_usage(home)
+    desktop_path: Optional[str] = None
+    try:
+        desktop_path = str(_resolve_safe_folder("Desktop"))
+    except ValueError:
+        desktop_path = None
     return {
         "ok": True,
         "system": platform.system(),
@@ -220,26 +315,24 @@ def get_system_info() -> dict[str, Any]:
         "diskFreeGb": round(disk.free / (1024 ** 3), 1),
         "diskTotalGb": round(disk.total / (1024 ** 3), 1),
         "home": str(home),
+        "desktopPath": desktop_path,
     }
 
 
 def list_home_files(subpath: str = "Desktop") -> dict[str, Any]:
     """List files strictly confined inside the user's home directory."""
-    home = Path.home().resolve()
-    rel = subpath.strip().lstrip("/\\") or "Desktop"
-    target = (home / rel).resolve()
-    if target != home and home not in target.parents:
-        raise ValueError("Path must stay inside your home directory.")
-    if not target.exists() or not target.is_dir():
-        raise ValueError(f"Folder not found: {rel}")
-
+    target = _resolve_safe_folder(subpath)
     entries = []
     for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:60]:
+        try:
+            size = item.stat().st_size if item.is_file() else None
+        except OSError:
+            size = None
         entries.append(
             {
                 "name": item.name,
                 "type": "dir" if item.is_dir() else "file",
-                "sizeBytes": item.stat().st_size if item.is_file() else None,
+                "sizeBytes": size,
             }
         )
     return {"ok": True, "path": str(target), "entries": entries}
@@ -420,8 +513,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 def listen_for_claps_loop() -> None:
     """Standalone microphone clap-wake listener using sounddevice + numpy."""
-    import numpy as np
-    import sounddevice as sd
+    try:
+        import numpy as np
+        import sounddevice as sd
+    except ImportError:
+        print("[auctoritas] Optional clap packages not installed — local PC bridge is still active.")
+        return
 
     sample_rate = 16000
     block_size = 1024

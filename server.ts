@@ -438,9 +438,6 @@ async function startServer() {
       name: 'auctoritas',
       voiceId: getElevenLabsVoiceId(),
       voiceLabel: 'Liam (Energetic)',
-      activeProvider: getActiveProvider(),
-      activeModel: getActiveModel(),
-      defaultModel: DEFAULT_MODEL_ID,
       elevenlabsConfigured: Boolean(getElevenLabsApiKey()),
       defaultEngineConfigured: defaultKeySet || geminiKeySet,
       geminiConfigured: geminiKeySet,
@@ -797,7 +794,7 @@ async function startServer() {
         actionPlan,
         memoryToSave,
         sources: sources.slice(0, 6),
-        provider,
+        assistant: 'auctoritas',
       });
     } catch (err) {
       console.error('[auctoritas /api/assistant]', err instanceof Error ? err.message : err);

@@ -44,6 +44,8 @@ const SUPPORTED_APPS = [
   'notepad',
   'calculator',
   'explorer',
+  'taskmanager',
+  'paint',
   'finder',
   'terminal',
   'powershell',
@@ -51,6 +53,7 @@ const SUPPORTED_APPS = [
   'settings',
   'spotify',
   'discord',
+  'slack',
 ];
 
 const PROVIDERS = [
@@ -473,14 +476,40 @@ function cmdPcQuick(subArgs) {
   }
   if (action === 'files') {
     const home = path.resolve(os.homedir());
-    const rel = (subArgs[1] || 'Desktop').replace(/^[/\\]+/, '');
-    const target = path.resolve(home, rel);
-    if (target !== home && !target.startsWith(home + path.sep)) {
-      console.error('Error: path must stay inside your home directory.');
-      process.exit(1);
+    const rawRel = (subArgs[1] || 'Desktop').replace(/^[/\\]+/, '');
+    const lower = rawRel.toLowerCase();
+    const special = {
+      desktop: 'Desktop',
+      documents: 'Documents',
+      docs: 'Documents',
+      downloads: 'Downloads',
+      pictures: 'Pictures',
+      music: 'Music',
+      videos: 'Videos',
+    };
+    const candidates = [];
+    if (lower === '.' || lower === 'home' || lower === '~') {
+      candidates.push(home);
+    } else if (special[lower]) {
+      const name = special[lower];
+      candidates.push(path.join(home, name));
+      if (process.env.OneDrive) candidates.push(path.join(process.env.OneDrive, name));
+      candidates.push(path.join(home, 'OneDrive', name));
+    } else {
+      candidates.push(path.join(home, rawRel));
     }
-    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
-      console.error(`Error: folder not found: ${rel}`);
+
+    const target = candidates
+      .map((c) => path.resolve(c))
+      .find(
+        (resolved) =>
+          (resolved === home || resolved.startsWith(home + path.sep)) &&
+          fs.existsSync(resolved) &&
+          fs.statSync(resolved).isDirectory()
+      );
+
+    if (!target) {
+      console.error(`Error: folder not found inside home directory: ${rawRel}`);
       process.exit(1);
     }
     const entries = fs.readdirSync(target, { withFileTypes: true }).slice(0, 60);
@@ -491,8 +520,8 @@ function cmdPcQuick(subArgs) {
     return true;
   }
   if (action === 'open') {
-    const appName = (subArgs[1] || '').toLowerCase();
-    if (!appName || !SUPPORTED_APPS.includes(appName)) {
+    const appName = subArgs.slice(1).join(' ').trim();
+    if (!appName) {
       console.error(`Supported apps: ${SUPPORTED_APPS.join(', ')}`);
       process.exit(1);
     }
@@ -502,7 +531,8 @@ function cmdPcQuick(subArgs) {
       process.exit(1);
     }
     const code = `import sys; sys.path.insert(0, ${JSON.stringify(DESKTOP_DIR)}); import auctoritas_agent as a; print(a.safe_open_app(${JSON.stringify(appName)}))`;
-    spawnSync(python, ['-c', code], { stdio: 'inherit' });
+    const run = spawnSync(python, ['-c', code], { stdio: 'inherit' });
+    if (run.status !== 0) process.exit(run.status || 1);
     return true;
   }
   return false;
