@@ -6,6 +6,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { SYSTEM_INSTRUCTION, extractTags } from './src/data/models.ts';
 import type { ChatTurn, ProviderId } from './src/types.ts';
+import { createAuctoritasTool, getAuctoritasTool, listAuctoritasTools } from './src/agent/tool-factory.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DEFAULT_MODEL_ID = (process.env.DEFAULT_MODEL || '').trim() || 'openai/gpt-oss-120b';
@@ -501,6 +502,59 @@ async function startServer() {
         },
       ],
     });
+  });
+
+  // Dynamic tools are declarative workflows built only from reviewed primitives.
+  // Creation is explicit; execution is a separate user-initiated request.
+  app.get('/api/tools', async (_req: Request, res: Response) => {
+    try {
+      res.json({ tools: await listAuctoritasTools() });
+    } catch {
+      res.status(500).json({ error: 'Could not read the local tool registry.' });
+    }
+  });
+
+  app.post('/api/tools', async (req: Request, res: Response) => {
+    try {
+      const tool = await createAuctoritasTool(req.body);
+      res.status(201).json({ ok: true, tool });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid tool definition.' });
+    }
+  });
+
+  app.post('/api/tools/:id/run', async (req: Request, res: Response) => {
+    try {
+      const tool = await getAuctoritasTool(String(req.params.id || ''));
+      if (!tool) {
+        res.status(404).json({ ok: false, error: 'Tool not found.' });
+        return;
+      }
+      const results: Array<{ label: string; ok: boolean; data?: Record<string, unknown>; error?: string }> = [];
+      for (const step of tool.steps) {
+        try {
+          if (step.type === 'open_url') {
+            const { status, data } = await proxyToPcBridge('/open-url', { url: step.url }, 10000);
+            results.push({ label: step.label, ok: status >= 200 && status < 300, data });
+            if (status < 200 || status >= 300) break;
+          } else if (step.type === 'system_info') {
+            const { status, data } = await proxyToPcBridge('/system-info', {}, 10000);
+            results.push({ label: step.label, ok: status >= 200 && status < 300, data });
+            if (status < 200 || status >= 300) break;
+          } else {
+            const { status, data } = await proxyToPcBridge('/list-files', { path: step.path }, 10000);
+            results.push({ label: step.label, ok: status >= 200 && status < 300, data });
+            if (status < 200 || status >= 300) break;
+          }
+        } catch {
+          results.push({ label: step.label, ok: false, error: 'Local PC bridge unavailable.' });
+          break;
+        }
+      }
+      res.json({ ok: results.length === tool.steps.length && results.every((item) => item.ok), results });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Tool execution failed.' });
+    }
   });
 
   app.get('/api/pc/status', async (_req: Request, res: Response) => {
