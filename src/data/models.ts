@@ -1,4 +1,4 @@
-import type { ActionPlan, ActionStep, ProviderId } from '../types';
+import type { ActionPlan, ActionStep, ProviderId, ToolProposal } from '../types';
 
 export interface ModelPreset {
   id: string;
@@ -134,6 +134,13 @@ How to guide users if they ask for help, setup, commands, or how auctoritas work
 - Local & Offline Support: Users can configure local desktop servers during setup or via npm run model. All keys and pairing tokens stay strictly local/server-side.
 - When answering a help/how-to question, keep it clear, friendly, and concise (2–4 short spoken sentences covering the exact command or step they need).
 
+Dynamic tool creation:
+- When the user explicitly asks you to create a reusable tool, propose a declarative workflow in <tool_proposal>JSON</tool_proposal>.
+- Proposal JSON shape: {"name":"Short name","description":"What it does","steps":[{"type":"open_url","label":"Open official docs","url":"https://example.com"},{"type":"system_info","label":"Inspect system"},{"type":"list_files","label":"List project files","path":"Documents"}]}.
+- Only use these exact primitives: open_url, system_info, list_files. Maximum 8 steps. Do not generate code, shell commands, arbitrary scripts, unrestricted network fetches, credential handling, or destructive operations as dynamic tools.
+- The UI will ask the user to review and explicitly save a proposal. Never claim it was saved before the user approves it.
+- Explain your approach and provide a concise decision summary, not private hidden chain-of-thought.
+
 Memory:
 - If the user says "remember that...", confirm briefly AND append:
   <memory_save>Concise fact</memory_save>
@@ -167,7 +174,7 @@ export function extractTags(rawText: string): {
 } {
   let clean = rawText;
   let memoryToSave: string | null = null;
-  let actionPlan: ActionPlan | null = null;
+  let actionPlan: ActionPlan | null = null;\n  let toolProposal: ToolProposal | null = null;
 
   const memMatch = clean.match(/<memory_save>\s*([\s\S]*?)\s*<\/memory_save>/i);
   if (memMatch) {
@@ -175,6 +182,30 @@ export function extractTags(rawText: string): {
     const candidate = memMatch[1].trim().slice(0, 220);
     if (candidate.length >= 2) {
       memoryToSave = candidate;
+    }
+  }
+
+  const toolMatch = clean.match(/<tool_proposal>\\s*([\\s\\S]*?)\\s*<\\/tool_proposal>/i);
+  if (toolMatch) {
+    clean = clean.replace(toolMatch[0], '');
+    try {
+      const parsed = JSON.parse(toolMatch[1]) as Partial<ToolProposal>;
+      if (typeof parsed.name === 'string' && typeof parsed.description === 'string' && Array.isArray(parsed.steps)) {
+        const steps = parsed.steps.slice(0, 8).flatMap((step) => {
+          if (!step || typeof step !== 'object' || typeof step.label !== 'string') return [];
+          if (step.type === 'open_url' && typeof step.url === 'string' && /^https?:\\/\\//i.test(step.url)) {
+            return [{ type: 'open_url' as const, label: step.label.slice(0, 100), url: step.url.slice(0, 500) }];
+          }
+          if (step.type === 'system_info') return [{ type: 'system_info' as const, label: step.label.slice(0, 100) }];
+          if (step.type === 'list_files') return [{ type: 'list_files' as const, label: step.label.slice(0, 100), path: typeof step.path === 'string' ? step.path.slice(0, 180) : 'Documents' }];
+          return [];
+        });
+        if (parsed.name.trim() && parsed.description.trim() && steps.length > 0) {
+          toolProposal = { name: parsed.name.slice(0, 64), description: parsed.description.slice(0, 240), steps };
+        }
+      }
+    } catch {
+      // Invalid proposals are ignored; the assistant response remains available.
     }
   }
 
