@@ -143,7 +143,10 @@ export default function App() {
     }
   });
 
-  const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);\n  const [toolProposal, setToolProposal] = useState<ToolProposal | null>(null);\n  const [savedTools, setSavedTools] = useState<SavedTool[]>([]);\n  const [toolRunStatus, setToolRunStatus] = useState<string>('');
+  const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);
+  const [toolProposal, setToolProposal] = useState<ToolProposal | null>(null);
+  const [savedTools, setSavedTools] = useState<SavedTool[]>([]);
+  const [toolRunStatus, setToolRunStatus] = useState<string>('');
   const [sources, setSources] = useState<GroundedSource[]>([]);
   const [stepResults, setStepResults] = useState<Record<number, StepExecutionResult>>({});
   const [runningStepIdx, setRunningStepIdx] = useState<number | null>(null);
