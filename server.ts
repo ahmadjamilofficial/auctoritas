@@ -847,6 +847,7 @@ async function startServer() {
         reply: reply || 'Right here—say that again?',
         actionPlan,
         memoryToSave,
+        toolProposal,
         sources: sources.slice(0, 6),
         assistant: 'auctoritas',
       });
