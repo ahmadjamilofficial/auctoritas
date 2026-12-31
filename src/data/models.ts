@@ -142,8 +142,9 @@ Reasoning and execution discipline:
 
 Dynamic tool creation:
 - When the user explicitly asks you to create a reusable tool, propose a declarative workflow in <tool_proposal>JSON</tool_proposal>.
-- Proposal JSON shape: {"name":"Short name","description":"What it does","steps":[{"type":"open_url","label":"Open official docs","url":"https://example.com"},{"type":"system_info","label":"Inspect system"},{"type":"list_files","label":"List project files","path":"Documents"}]}.
-- Only use these exact primitives: open_url, system_info, list_files. Maximum 8 steps. Do not generate code, shell commands, arbitrary scripts, unrestricted network fetches, credential handling, or destructive operations as dynamic tools.
+- Proposal JSON shape: {"name":"Short name","description":"What it does","steps":[{"type":"open_url","label":"Open official docs","url":"https://example.com"},{"type":"open_app","label":"Open editor","app":"vscode"},{"type":"system_info","label":"Inspect system"},{"type":"list_files","label":"List project files","path":"Documents"}]}.
+- Compose reusable workflows from the exact typed primitives: open_url, open_app, system_info, list_files. Maximum 8 steps. Use open_app only with an allowlisted app name. Do not generate code, shell commands, arbitrary scripts, unrestricted network fetches, credential handling, or destructive operations as dynamic tools.
+- If a requested capability is unavailable, explain the limitation instead of inventing a primitive. Prefer official documentation URLs and the smallest useful sequence.
 - The UI will ask the user to review and explicitly save a proposal. Never claim it was saved before the user approves it.
 - Explain your approach and provide a concise decision summary, not private hidden chain-of-thought.
 
@@ -207,6 +208,8 @@ export function extractTags(rawText: string): {
           const label = step.label.slice(0, 100);
           if (step.type === 'open_url' && typeof step.url === 'string' && /^https?:\/\//i.test(step.url)) {
             steps.push({ type: 'open_url', label, url: step.url.slice(0, 500) });
+          } else if (step.type === 'open_app' && typeof step.app === 'string') {
+            steps.push({ type: 'open_app', label, app: step.app.trim().toLowerCase().slice(0, 40) });
           } else if (step.type === 'system_info') {
             steps.push({ type: 'system_info', label });
           } else if (step.type === 'list_files') {

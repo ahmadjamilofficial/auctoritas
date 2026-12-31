@@ -5,8 +5,11 @@ import crypto from "node:crypto";
 
 export type AuctoritasToolStep =
   | { type: "open_url"; label: string; url: string }
+  | { type: "open_app"; label: string; app: string }
   | { type: "system_info"; label: string }
   | { type: "list_files"; label: string; path: string };
+
+const ALLOWED_APPS = new Set(["chrome", "edge", "firefox", "safari", "vscode", "code", "notepad", "calculator", "calc", "explorer", "taskmanager", "paint", "terminal", "powershell", "cmd", "settings", "spotify", "discord", "slack", "finder"]);
 
 export interface AuctoritasTool {
   id: string;
@@ -42,6 +45,11 @@ function normalizeTool(value: unknown): Omit<AuctoritasTool, "id" | "createdAt">
       }
       return { type: "open_url", label, url: parsed.toString() };
     }
+    if (step.type === "open_app") {
+      const app = typeof step.app === "string" ? step.app.trim().toLowerCase() : "";
+      if (!ALLOWED_APPS.has(app)) throw new Error("App is not in the approved desktop application allowlist.");
+      return { type: "open_app", label, app };
+    }
     if (step.type === "system_info") return { type: "system_info", label };
     if (step.type === "list_files") {
       const target = typeof step.path === "string" ? step.path.trim().slice(0, 180) : "Documents";
@@ -69,8 +77,12 @@ export async function listAuctoritasTools(): Promise<AuctoritasTool[]> {
   return readStore();
 }
 
+export function validateAuctoritasToolProposal(input: unknown): Omit<AuctoritasTool, "id" | "createdAt"> {
+  return normalizeTool(input);
+}
+
 export async function createAuctoritasTool(input: unknown): Promise<AuctoritasTool> {
-  const normalized = normalizeTool(input);
+  const normalized = validateAuctoritasToolProposal(input);
   const tools = await readStore();
   if (tools.length >= MAX_TOOLS) throw new Error(`Tool registry limit reached (${MAX_TOOLS}).`);
   if (tools.some((tool) => tool.name.toLowerCase() === normalized.name.toLowerCase())) {

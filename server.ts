@@ -6,7 +6,12 @@ import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { SYSTEM_INSTRUCTION, extractTags } from './src/data/models.ts';
 import type { ChatTurn, ProviderId } from './src/types.ts';
-import { createAuctoritasTool, getAuctoritasTool, listAuctoritasTools } from './src/agent/tool-factory.ts';
+import {
+  createAuctoritasTool,
+  getAuctoritasTool,
+  listAuctoritasTools,
+  validateAuctoritasToolProposal,
+} from './src/agent/tool-factory.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DEFAULT_MODEL_ID = (process.env.DEFAULT_MODEL || '').trim() || 'openai/gpt-oss-120b';
@@ -519,11 +524,31 @@ async function startServer() {
 
   // Dynamic tools are declarative workflows built only from reviewed primitives.
   // Creation is explicit; execution is a separate user-initiated request.
+  app.get('/api/tools/capabilities', requireLoopbackToolRequest, async (_req: Request, res: Response) => {
+    const bridge = await probePcBridge();
+    const capabilities = [
+      { id: 'open_url', label: 'Open validated HTTP(S) links', available: bridge.available && bridge.capabilities.includes('open-url') },
+      { id: 'open_app', label: 'Launch approved desktop applications', available: bridge.available && bridge.capabilities.includes('open-app') },
+      { id: 'system_info', label: 'Read basic system information', available: bridge.available && bridge.capabilities.includes('system-info') },
+      { id: 'list_files', label: 'List folders inside the home directory', available: bridge.available && bridge.capabilities.includes('list-files') },
+    ];
+    res.json({ bridgeAvailable: bridge.available, platform: bridge.platform || null, capabilities });
+  });
+
   app.get('/api/tools', requireLoopbackToolRequest, async (_req: Request, res: Response) => {
     try {
       res.json({ tools: await listAuctoritasTools() });
     } catch {
       res.status(500).json({ error: 'Could not read the local tool registry.' });
+    }
+  });
+
+  app.post('/api/tools/validate', requireLoopbackToolRequest, (req: Request, res: Response) => {
+    try {
+      const proposal = validateAuctoritasToolProposal(req.body);
+      res.json({ ok: true, proposal });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid tool proposal.' });
     }
   });
 
@@ -548,6 +573,10 @@ async function startServer() {
         try {
           if (step.type === 'open_url') {
             const { status, data } = await proxyToPcBridge('/open-url', { url: step.url }, 10000);
+            results.push({ label: step.label, ok: status >= 200 && status < 300, data });
+            if (status < 200 || status >= 300) break;
+          } else if (step.type === 'open_app') {
+            const { status, data } = await proxyToPcBridge('/open-app', { app: step.app }, 10000);
             results.push({ label: step.label, ok: status >= 200 && status < 300, data });
             if (status < 200 || status >= 300) break;
           } else if (step.type === 'system_info') {

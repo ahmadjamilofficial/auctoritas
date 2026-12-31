@@ -148,6 +148,7 @@ export default function App() {
   const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);
   const [toolProposal, setToolProposal] = useState<ToolProposal | null>(null);
   const [savedTools, setSavedTools] = useState<SavedTool[]>([]);
+  const [toolCapabilities, setToolCapabilities] = useState<Array<{ id: string; label: string; available: boolean }>>([]);
   const [toolRunStatus, setToolRunStatus] = useState<string>('');
   const [sources, setSources] = useState<GroundedSource[]>([]);
   const [stepResults, setStepResults] = useState<Record<number, StepExecutionResult>>({});
@@ -228,6 +229,11 @@ export default function App() {
     fetch('/api/tools')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { tools?: SavedTool[] } | null) => setSavedTools(Array.isArray(data?.tools) ? data!.tools! : []))
+      .catch(() => undefined);
+    fetch('/api/tools/capabilities')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { capabilities?: Array<{ id: string; label: string; available: boolean }> } | null) =>
+        setToolCapabilities(Array.isArray(data?.capabilities) ? data.capabilities : []))
       .catch(() => undefined);
   }, []);
 
@@ -1236,24 +1242,44 @@ export default function App() {
                 <div>
                   <p className="text-sm font-semibold text-neutral-900">New tool proposal: {toolProposal.name}</p>
                   <p className="mt-1 text-xs leading-relaxed text-neutral-600">{toolProposal.description}</p>
-                  <p className="mt-2 text-[11px] text-neutral-500">Only built-in, bounded actions are allowed. Saving does not execute the tool.</p>
+                  <p className="mt-2 text-[11px] text-neutral-500">The proposal is checked against the local capability schema. Saving does not execute it; running remains a separate click.</p>
                 </div>
                 <ol className="list-decimal space-y-1 pl-5 text-xs text-neutral-700">
                   {toolProposal.steps.map((step, idx) => <li key={idx}>{step.label} <span className="text-neutral-400">({step.type})</span></li>)}
                 </ol>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={async () => {
-                    const res = await fetch('/api/tools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toolProposal) });
+                    setToolRunStatus('Validating proposal…');
+                    const validation = await fetch('/api/tools/validate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toolProposal) });
+                    const checked = await validation.json();
+                    if (!validation.ok || !checked.proposal) { setToolRunStatus(checked.error || 'Proposal validation failed.'); return; }
+                    const res = await fetch('/api/tools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(checked.proposal) });
                     const data = await res.json();
                     if (!res.ok || !data.tool) { setToolRunStatus(data.error || 'Could not save tool.'); return; }
                     setSavedTools((prev) => [...prev, data.tool as SavedTool]);
                     setToolProposal(null);
-                    setToolRunStatus('Tool saved. It will only run when you press Run.');
-                  }} className="rounded-full bg-[#ff5500] px-4 py-2 text-xs font-medium text-white">Approve & save tool</button>
+                    setToolRunStatus('Validated and saved. Run remains a separate action.');
+                  }} className="rounded-full bg-[#ff5500] px-4 py-2 text-xs font-medium text-white">Validate & save</button>
                   <button type="button" onClick={() => setToolProposal(null)} className="rounded-full border border-neutral-300 px-4 py-2 text-xs font-medium text-neutral-700">Dismiss</button>
                 </div>
               </div>
             )}
+
+            <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-semibold text-neutral-900">Available capabilities</p>
+                <span className="text-[11px] text-neutral-400">{toolCapabilities.filter((item) => item.available).length}/{toolCapabilities.length} online</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {toolCapabilities.map((capability) => (
+                  <div key={capability.id} className="flex items-center gap-2 text-[11px] text-neutral-600">
+                    <span className={'h-1.5 w-1.5 rounded-full ' + (capability.available ? 'bg-emerald-500' : 'bg-neutral-300')} />
+                    {capability.label}
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-neutral-400">Capabilities reflect the paired desktop bridge. Offline capabilities cannot run until the bridge reconnects.</p>
+            </div>
 
             <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
               <div className="flex items-center justify-between">

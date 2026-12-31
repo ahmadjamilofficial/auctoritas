@@ -278,8 +278,11 @@ Auctoritas can propose reusable tools from natural-language requests. The assist
 
 The initial tool runtime composes a growing library of fixed, typed primitives:
 - `open_url` — open a validated HTTP(S) URL in the paired desktop.
+- `open_app` — launch an explicitly allowlisted desktop application.
 - `system_info` — inspect basic local system information.
 - `list_files` — list a relative folder under the user's home directory.
+
+Pilot discovers the capabilities exposed by the paired desktop bridge and displays their live availability. Proposed workflows are checked through `POST /api/tools/validate` against the same server-side schema used for saving. This is structural validation, not a claim that external applications or websites have been integration-tested. Saving still requires an explicit user action, and execution remains a separate **Run** action.
 
 Each tool is limited to 8 steps and the local registry currently supports up to 250 saved tools. Tools never contain generated executable code. Saving a tool does not run it; each invocation requires a separate click in Pilot. Tool management endpoints are restricted to loopback requests. The runtime does not grant arbitrary shell access, unrestricted network access, credential access, destructive file operations, or permission escalation.
 
@@ -293,6 +296,8 @@ New primitives should be added as reviewed, typed adapters with explicit permiss
 | :--- | :--- | :--- |
 | `/api/health` | `GET` | Non-secret status including `activeProvider`, `activeModel`, `voiceId`, `pcBridgeAvailable`, and `allowShell` |
 | `/api/providers` | `GET` | Catalog of supported providers with boolean `configured` status |
+| `/api/tools/capabilities` | `GET` | Discover typed capabilities available from the paired local bridge (loopback only) |
+| `/api/tools/validate` | `POST` | Validate a declarative proposal without saving or executing it (loopback only) |
 | `/api/tools` | `GET/POST` | List locally saved tools or explicitly save a validated declarative tool proposal (loopback only) |\n| `/api/tools/:id/run` | `POST` | Run a saved tool after an explicit user action in Pilot (loopback only) |\n| `/api/assistant` | `POST` | Sends `{ message, imageDataUrl?, history?, memories? }` using the CLI-configured server model and returns `{ reply, actionPlan, memoryToSave, sources, provider }` |
 | `/api/tts` | `POST` | Proxies `{ text }` to ElevenLabs streaming TTS (`output_format=mp3_22050_32`) and returns `audio/mpeg` |
 | `/api/pc/status` | `GET` | Probes the auto-paired local Python companion bridge |

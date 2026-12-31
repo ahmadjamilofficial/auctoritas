@@ -79,6 +79,7 @@ export interface HealthStatus {
 
 export type ToolProposalStep =
   | { type: 'open_url'; label: string; url: string }
+  | { type: 'open_app'; label: string; app: string }
   | { type: 'system_info'; label: string }
   | { type: 'list_files'; label: string; path: string };
 
