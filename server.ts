@@ -526,11 +526,12 @@ async function startServer() {
   // Creation is explicit; execution is a separate user-initiated request.
   app.get('/api/tools/capabilities', requireLoopbackToolRequest, async (_req: Request, res: Response) => {
     const bridge = await probePcBridge();
+    const bridgeCapabilities = bridge.capabilities ?? [];
     const capabilities = [
-      { id: 'open_url', label: 'Open validated HTTP(S) links', available: bridge.available && bridge.capabilities.includes('open-url') },
-      { id: 'open_app', label: 'Launch approved desktop applications', available: bridge.available && bridge.capabilities.includes('open-app') },
-      { id: 'system_info', label: 'Read basic system information', available: bridge.available && bridge.capabilities.includes('system-info') },
-      { id: 'list_files', label: 'List folders inside the home directory', available: bridge.available && bridge.capabilities.includes('list-files') },
+      { id: 'open_url', label: 'Open validated HTTP(S) links', available: bridge.available && bridgeCapabilities.includes('open-url') },
+      { id: 'open_app', label: 'Launch approved desktop applications', available: bridge.available && bridgeCapabilities.includes('open-app') },
+      { id: 'system_info', label: 'Read basic system information', available: bridge.available && bridgeCapabilities.includes('system-info') },
+      { id: 'list_files', label: 'List folders inside the home directory', available: bridge.available && bridgeCapabilities.includes('list-files') },
     ];
     res.json({ bridgeAvailable: bridge.available, platform: bridge.platform || null, capabilities });
   });
