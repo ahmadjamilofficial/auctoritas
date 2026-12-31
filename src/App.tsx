@@ -1274,7 +1274,8 @@ export default function App() {
                     setToolRunStatus(`Running ${tool.name}…`);
                     const res = await fetch(`/api/tools/${encodeURIComponent(tool.id)}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
                     const data = await res.json();
-                    setToolRunStatus(data.ok ? `${tool.name} completed. Review its results in the response.` : data.error || `${tool.name} encountered an issue.`);
+                    const detail = Array.isArray(data.results) ? JSON.stringify(data.results).slice(0, 700) : '';
+                    setToolRunStatus(data.ok ? `${tool.name} completed. ${detail}` : `${data.error || `${tool.name} encountered an issue.`} ${detail}`.trim());
                   }} className="shrink-0 rounded-full border border-[#ff5500] px-3 py-1.5 text-xs font-medium text-[#ff5500]">Run</button>
                 </div>
               ))}
