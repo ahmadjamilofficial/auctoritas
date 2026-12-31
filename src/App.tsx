@@ -23,6 +23,8 @@ import type {
   GroundedSource,
   HealthStatus,
   StepExecutionResult,
+  SavedTool,
+  ToolProposal,
 } from './types';
 
 interface SpeechRecognitionAlternativeLike {
