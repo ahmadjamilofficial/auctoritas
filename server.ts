@@ -841,7 +841,7 @@ async function startServer() {
         }
       }
 
-      const { reply, actionPlan, memoryToSave } = extractTags(rawText);
+      const { reply, actionPlan, memoryToSave, toolProposal } = extractTags(rawText);
 
       res.json({
         reply: reply || 'Right here—say that again?',
