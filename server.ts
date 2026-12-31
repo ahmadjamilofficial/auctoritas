@@ -36,6 +36,19 @@ function getActiveModel(): string {
   return DEFAULT_MODEL_ID;
 }
 
+function isLoopbackRequest(req: Request): boolean {
+  const address = req.socket.remoteAddress || '';
+  return address === '127.0.0.1' || address === '::1' || address.startsWith('::ffff:127.0.0.1');
+}
+
+function requireLoopbackToolRequest(req: Request, res: Response, next: () => void): void {
+  if (!isLoopbackRequest(req)) {
+    res.status(403).json({ ok: false, error: 'Dynamic tool management is available only from the local machine.' });
+    return;
+  }
+  next();
+}
+
 function isShellAllowed(): boolean {
   const raw = (process.env.AUCTORITAS_ALLOW_SHELL || '1').trim().toLowerCase();
   return !['0', 'false', 'no', 'off'].includes(raw);
@@ -506,7 +519,7 @@ async function startServer() {
 
   // Dynamic tools are declarative workflows built only from reviewed primitives.
   // Creation is explicit; execution is a separate user-initiated request.
-  app.get('/api/tools', async (_req: Request, res: Response) => {
+  app.get('/api/tools', requireLoopbackToolRequest, async (_req: Request, res: Response) => {
     try {
       res.json({ tools: await listAuctoritasTools() });
     } catch {
@@ -514,7 +527,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/tools', async (req: Request, res: Response) => {
+  app.post('/api/tools', requireLoopbackToolRequest, async (req: Request, res: Response) => {
     try {
       const tool = await createAuctoritasTool(req.body);
       res.status(201).json({ ok: true, tool });
@@ -523,7 +536,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/tools/:id/run', async (req: Request, res: Response) => {
+  app.post('/api/tools/:id/run', requireLoopbackToolRequest, async (req: Request, res: Response) => {
     try {
       const tool = await getAuctoritasTool(String(req.params.id || ''));
       if (!tool) {
