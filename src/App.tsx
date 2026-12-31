@@ -143,7 +143,7 @@ export default function App() {
     }
   });
 
-  const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);
+  const [actionPlan, setActionPlan] = useState<ActionPlan | null>(null);\n  const [toolProposal, setToolProposal] = useState<ToolProposal | null>(null);\n  const [savedTools, setSavedTools] = useState<SavedTool[]>([]);\n  const [toolRunStatus, setToolRunStatus] = useState<string>('');
   const [sources, setSources] = useState<GroundedSource[]>([]);
   const [stepResults, setStepResults] = useState<Record<number, StepExecutionResult>>({});
   const [runningStepIdx, setRunningStepIdx] = useState<number | null>(null);
@@ -218,6 +218,13 @@ export default function App() {
       // Ignore storage errors
     }
   }, [memories]);
+
+  useEffect(() => {
+    fetch('/api/tools')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { tools?: SavedTool[] } | null) => setSavedTools(Array.isArray(data?.tools) ? data!.tools! : []))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     fetch('/api/health')
@@ -513,7 +520,7 @@ export default function App() {
           reply?: string;
           actionPlan?: ActionPlan | null;
           memoryToSave?: string | null;
-          sources?: GroundedSource[];
+          sources?: GroundedSource[];\n          toolProposal?: ToolProposal | null;
         };
 
         if (!res.ok || !data.reply) {
@@ -535,6 +542,14 @@ export default function App() {
               ? prev
               : [...prev.slice(-29), data.memoryToSave!]
           );
+        }
+
+        if (data.toolProposal) {
+          setToolProposal(data.toolProposal);
+          setPilotOpen(true);
+          setToolRunStatus('Review this proposed workflow before saving it.');
+        } else {
+          setToolProposal(null);
         }
 
         if (data.actionPlan) {
@@ -1209,6 +1224,55 @@ export default function App() {
                 </button>
               </div>
             )}
+
+            {toolProposal && (
+              <div className="space-y-3 rounded-xl border border-orange-200 bg-[#fff9f5] p-4">
+                <div>
+                  <p className="text-sm font-semibold text-neutral-900">New tool proposal: {toolProposal.name}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-neutral-600">{toolProposal.description}</p>
+                  <p className="mt-2 text-[11px] text-neutral-500">Only built-in, bounded actions are allowed. Saving does not execute the tool.</p>
+                </div>
+                <ol className="list-decimal space-y-1 pl-5 text-xs text-neutral-700">
+                  {toolProposal.steps.map((step, idx) => <li key={idx}>{step.label} <span className="text-neutral-400">({step.type})</span></li>)}
+                </ol>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={async () => {
+                    const res = await fetch('/api/tools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toolProposal) });
+                    const data = await res.json();
+                    if (!res.ok || !data.tool) { setToolRunStatus(data.error || 'Could not save tool.'); return; }
+                    setSavedTools((prev) => [...prev, data.tool as SavedTool]);
+                    setToolProposal(null);
+                    setToolRunStatus('Tool saved. It will only run when you press Run.');
+                  }} className="rounded-full bg-[#ff5500] px-4 py-2 text-xs font-medium text-white">Approve & save tool</button>
+                  <button type="button" onClick={() => setToolProposal(null)} className="rounded-full border border-neutral-300 px-4 py-2 text-xs font-medium text-neutral-700">Dismiss</button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-semibold text-neutral-900">Dynamic tool library</p>
+                <span className="text-[11px] text-neutral-400">{savedTools.length} saved</span>
+              </div>
+              {toolRunStatus && <p className="text-xs text-neutral-600">{toolRunStatus}</p>}
+              {savedTools.length === 0 ? (
+                <p className="text-xs text-neutral-500">Ask auctoritas to create a reusable tool. Review and approve its proposal here.</p>
+              ) : savedTools.map((tool) => (
+                <div key={tool.id} className="flex items-start justify-between gap-3 border-t border-neutral-100 pt-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-neutral-800">{tool.name}</p>
+                    <p className="mt-1 text-xs text-neutral-500">{tool.description}</p>
+                    <p className="mt-1 text-[10px] text-neutral-400">{tool.steps.length} approved steps</p>
+                  </div>
+                  <button type="button" onClick={async () => {
+                    setToolRunStatus(`Running ${tool.name}…`);
+                    const res = await fetch(`/api/tools/${encodeURIComponent(tool.id)}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    const data = await res.json();
+                    setToolRunStatus(data.ok ? `${tool.name} completed. Review its results in the response.` : data.error || `${tool.name} encountered an issue.`);
+                  }} className="shrink-0 rounded-full border border-[#ff5500] px-3 py-1.5 text-xs font-medium text-[#ff5500]">Run</button>
+                </div>
+              ))}
+            </div>
 
             {actionPlan && (
               <div className="space-y-4">
