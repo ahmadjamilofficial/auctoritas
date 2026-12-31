@@ -525,7 +525,8 @@ export default function App() {
           reply?: string;
           actionPlan?: ActionPlan | null;
           memoryToSave?: string | null;
-          sources?: GroundedSource[];\n          toolProposal?: ToolProposal | null;
+          sources?: GroundedSource[];
+          toolProposal?: ToolProposal | null;
         };
 
         if (!res.ok || !data.reply) {
