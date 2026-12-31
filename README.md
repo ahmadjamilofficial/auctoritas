@@ -272,13 +272,28 @@ Creates `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\auctoritas.lnk`
 
 ---
 
+## Dynamic Tool Factory
+
+Auctoritas can propose reusable tools from natural-language requests. The assistant returns a declarative tool proposal; the user reviews the name, purpose and steps in **Pilot**, then explicitly approves saving it. Saved tools are stored locally in `~/.auctoritas/tools.json` with owner-only file permissions.
+
+The initial tool runtime composes a growing library of fixed, typed primitives:
+- `open_url` — open a validated HTTP(S) URL in the paired desktop.
+- `system_info` — inspect basic local system information.
+- `list_files` — list a relative folder under the user's home directory.
+
+Each tool is limited to 8 steps and the local registry currently supports up to 250 saved tools. Tools never contain generated executable code. Saving a tool does not run it; each invocation requires a separate click in Pilot. Tool management endpoints are restricted to loopback requests. The runtime does not grant arbitrary shell access, unrestricted network access, credential access, destructive file operations, or permission escalation.
+
+To create one, ask Auctoritas something like: "Create a reusable tool that opens the official Python documentation and lists my Documents folder." Review the proposed steps in Pilot and choose **Approve & save tool**. Later, choose **Run** beside the saved tool.
+
+New primitives should be added as reviewed, typed adapters with explicit permission checks, input validation, timeouts, output limits and tests. Do not turn the tool factory into an unrestricted code-execution system.
+
 ## API Reference
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
 | `/api/health` | `GET` | Non-secret status including `activeProvider`, `activeModel`, `voiceId`, `pcBridgeAvailable`, and `allowShell` |
 | `/api/providers` | `GET` | Catalog of supported providers with boolean `configured` status |
-| `/api/assistant` | `POST` | Sends `{ message, imageDataUrl?, history?, memories? }` using the CLI-configured server model and returns `{ reply, actionPlan, memoryToSave, sources, provider }` |
+| `/api/tools` | `GET/POST` | List locally saved tools or explicitly save a validated declarative tool proposal (loopback only) |\n| `/api/tools/:id/run` | `POST` | Run a saved tool after an explicit user action in Pilot (loopback only) |\n| `/api/assistant` | `POST` | Sends `{ message, imageDataUrl?, history?, memories? }` using the CLI-configured server model and returns `{ reply, actionPlan, memoryToSave, sources, provider }` |
 | `/api/tts` | `POST` | Proxies `{ text }` to ElevenLabs streaming TTS (`output_format=mp3_22050_32`) and returns `audio/mpeg` |
 | `/api/pc/status` | `GET` | Probes the auto-paired local Python companion bridge |
 | `/api/pc/open-url` | `POST` | Opens a validated `http://` or `https://` URL |
