@@ -171,10 +171,12 @@ export function extractTags(rawText: string): {
   reply: string;
   actionPlan: ActionPlan | null;
   memoryToSave: string | null;
+  toolProposal: ToolProposal | null;
 } {
   let clean = rawText;
   let memoryToSave: string | null = null;
-  let actionPlan: ActionPlan | null = null;\n  let toolProposal: ToolProposal | null = null;
+  let actionPlan: ActionPlan | null = null;
+  let toolProposal: ToolProposal | null = null;
 
   const memMatch = clean.match(/<memory_save>\s*([\s\S]*?)\s*<\/memory_save>/i);
   if (memMatch) {
@@ -258,6 +260,7 @@ export function extractTags(rawText: string): {
     reply: clean.trim(),
     actionPlan,
     memoryToSave,
+    toolProposal,
   };
 }
 
