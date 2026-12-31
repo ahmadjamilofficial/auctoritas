@@ -199,15 +199,20 @@ export function extractTags(rawText: string): {
     try {
       const parsed = JSON.parse(toolMatch[1]) as Partial<ToolProposal>;
       if (typeof parsed.name === 'string' && typeof parsed.description === 'string' && Array.isArray(parsed.steps)) {
-        const steps = parsed.steps.slice(0, 8).flatMap((step) => {
-          if (!step || typeof step !== 'object' || typeof step.label !== 'string') return [];
+        const steps: ToolProposal['steps'] = [];
+        for (const candidate of parsed.steps.slice(0, 8) as unknown[]) {
+          if (!candidate || typeof candidate !== 'object') continue;
+          const step = candidate as Record<string, unknown>;
+          if (typeof step.label !== 'string' || !step.label.trim()) continue;
+          const label = step.label.slice(0, 100);
           if (step.type === 'open_url' && typeof step.url === 'string' && /^https?:\/\//i.test(step.url)) {
-            return [{ type: 'open_url' as const, label: step.label.slice(0, 100), url: step.url.slice(0, 500) }];
+            steps.push({ type: 'open_url', label, url: step.url.slice(0, 500) });
+          } else if (step.type === 'system_info') {
+            steps.push({ type: 'system_info', label });
+          } else if (step.type === 'list_files') {
+            steps.push({ type: 'list_files', label, path: typeof step.path === 'string' ? step.path.slice(0, 180) : 'Documents' });
           }
-          if (step.type === 'system_info') return [{ type: 'system_info' as const, label: step.label.slice(0, 100) }];
-          if (step.type === 'list_files') return [{ type: 'list_files' as const, label: step.label.slice(0, 100), path: typeof step.path === 'string' ? step.path.slice(0, 180) : 'Documents' }];
-          return [];
-        });
+        }
         if (parsed.name.trim() && parsed.description.trim() && steps.length > 0) {
           toolProposal = { name: parsed.name.slice(0, 64), description: parsed.description.slice(0, 240), steps };
         }
