@@ -187,7 +187,7 @@ export function extractTags(rawText: string): {
     }
   }
 
-  const toolMatch = clean.match(/<tool_proposal>\\s*([\\s\\S]*?)\\s*<\\/tool_proposal>/i);
+  const toolMatch = clean.match(/<tool_proposal>\s*([\s\S]*?)\s*<\/tool_proposal>/i);
   if (toolMatch) {
     clean = clean.replace(toolMatch[0], '');
     try {
@@ -195,7 +195,7 @@ export function extractTags(rawText: string): {
       if (typeof parsed.name === 'string' && typeof parsed.description === 'string' && Array.isArray(parsed.steps)) {
         const steps = parsed.steps.slice(0, 8).flatMap((step) => {
           if (!step || typeof step !== 'object' || typeof step.label !== 'string') return [];
-          if (step.type === 'open_url' && typeof step.url === 'string' && /^https?:\\/\\//i.test(step.url)) {
+          if (step.type === 'open_url' && typeof step.url === 'string' && /^https?:\/\//i.test(step.url)) {
             return [{ type: 'open_url' as const, label: step.label.slice(0, 100), url: step.url.slice(0, 500) }];
           }
           if (step.type === 'system_info') return [{ type: 'system_info' as const, label: step.label.slice(0, 100) }];
