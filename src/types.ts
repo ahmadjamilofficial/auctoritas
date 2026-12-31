@@ -76,3 +76,19 @@ export interface HealthStatus {
   pcBridgeAvailable?: boolean;
   allowShell?: boolean;
 }
+
+export type ToolProposalStep =
+  | { type: 'open_url'; label: string; url: string }
+  | { type: 'system_info'; label: string }
+  | { type: 'list_files'; label: string; path: string };
+
+export interface ToolProposal {
+  name: string;
+  description: string;
+  steps: ToolProposalStep[];
+}
+
+export interface SavedTool extends ToolProposal {
+  id: string;
+  createdAt: string;
+}
